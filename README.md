@@ -2,13 +2,19 @@
 
 轻译是一款 Android 伴随式翻译应用，在第三方应用和浏览器中原位显示译文。
 
-## 下载轻译 2.12 测试版
+## 下载轻译 2.13 测试版
 
-[直接下载 Android 安装包（APK）](https://raw.githubusercontent.com/ereeeer/qingi/aaee2d94af335e1f6e500301f9ecd966a7a9929e/downloads/Qingi-2.12-preview.apk) · [安装包 ZIP](https://raw.githubusercontent.com/ereeeer/qingi/aaee2d94af335e1f6e500301f9ecd966a7a9929e/downloads/Qingi-2.12-preview.zip) · [完整源码 ZIP](https://raw.githubusercontent.com/ereeeer/qingi/aaee2d94af335e1f6e500301f9ecd966a7a9929e/downloads/Qingi-2.12-source.zip)
+[直接下载 Android 安装包（APK）](https://raw.githubusercontent.com/ereeeer/qingi/316b042e308dc429613d23a7b7d05857088a44f4/downloads/Qingi-2.13-preview.apk) · [安装包 ZIP](https://raw.githubusercontent.com/ereeeer/qingi/316b042e308dc429613d23a7b7d05857088a44f4/downloads/Qingi-2.13-preview.zip) · [完整源码 ZIP](https://raw.githubusercontent.com/ereeeer/qingi/316b042e308dc429613d23a7b7d05857088a44f4/downloads/Qingi-2.13-source.zip)
 
-适用于 Android 8 及以上的 ARM64 手机，可覆盖安装 2.11 的「轻译（测试）」。首次打开轻译，点「开启伴随翻译」并按提示启用无障碍服务，再回到正在阅读的应用。英语译中文可使用 APK 内置的离线模型。
+适用于 Android 8 及以上的 ARM64 手机，可覆盖安装 2.12 的「轻译（测试）」。首次打开轻译，点「开启伴随翻译」并按提示启用无障碍服务，再回到正在阅读的应用。英语译中文可使用 APK 内置的离线模型。
 
 **使用屏幕共享辅助跟随**。开启伴随翻译后，点轻译首页的「共享屏幕辅助跟随」，在 Android 弹窗中确认范围，再切回阅读的应用。如果系统提供「单个应用」和「整个屏幕」，可按阅读需要选择。轻译在本机比较连续画面，发现滚动时提前查询同一段原文的位置，并据此更新遮罩和译文。共享画面只在内存中处理。可在轻译点「停止共享屏幕」或使用系统共享控件结束。
+
+## 2.13 段落定位和留白
+
+新段落先核对一次当前无障碍节点的位置再显示。已知整段比阅读区高、两端都被裁切时，后续扫描只报告可见区域的上下沿，轻译保留已知段首。同一容器有可核实的位移时，译文和底色随段落一起移动。系统栏和可识别的顶部工具栏整行避让。
+
+普通译文以 14sp 为 100% 字号，按原段逐段排版。轻译优先用系统给出的字符位置或 OCR 行数，缺少这些信息时根据原文和栏宽估算行数。短译文可以提早换行，在段内分摊少量行距，让首尾更贴近原文的位置。超长译文继续按用户选择的字号排版。第三方应用中的原始段距由该应用控制。
 
 ## 2.12 排版规则变更
 
