@@ -65,6 +65,7 @@ public class ScrollFollowTest {
 
     @Test public void glideKeepsThePageRateBetweenSamples() {
         long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
         assertEquals(0, glide.place(0, 1_000 * ms, 1_000 * ms, true));
         // 28px in 14ms is the page's own step. Follow it, do not sit still.
@@ -80,6 +81,7 @@ public class ScrollFollowTest {
 
     @Test public void smallSampleTwitchesDoNotHopTheOverlay() {
         long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
         // 2.41 log: one block hopped +3, -5, +6, +2, -5, +4, -3 around a steady line.
         int[] samples = {1928, 1931, 1926, 1932, 1934, 1929, 1933, 1930, 1930};
@@ -100,17 +102,39 @@ public class ScrollFollowTest {
 
     @Test public void glideStopsWhenThePageStopsAndDoesNotFlingAFarJump() {
         long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
         glide.place(0, 2_000 * ms, 2_000 * ms, true);
         int moved = glide.place(40, 2_020 * ms, 2_020 * ms, true);
         assertTrue(moved >= 32 && moved <= 44);
         int held = glide.place(40, 2_036 * ms, 2_036 * ms, true);
         assertTrue(Math.abs(held - 40) <= 8);
-        assertEquals(held, glide.place(40, 2_036 * ms, 2_044 * ms, true));
-        assertFalse(glide.animating(2_044 * ms));
+        // The slide does not run on after the page rate has gone quiet.
+        assertFalse(glide.animating(2_100 * ms));
+        int rested = glide.place(40, 2_036 * ms, 2_100 * ms, true);
+        assertTrue(Math.abs(rested - 40) <= 10);
         assertEquals(212, glide.place(212, 2_100 * ms, 2_100 * ms, true));
         assertEquals(417, glide.place(417, 2_114 * ms, 2_114 * ms, true));
         assertTrue(Math.abs(glide.place(417, 2_114 * ms, 2_122 * ms, true) - 417) <= 2);
+    }
+
+    @Test public void everyBlockSlidesWhenAnyBlockSeesThePageMove() {
+        long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
+        ScrollFollow.Glide moving = new ScrollFollow.Glide();
+        ScrollFollow.Glide quiet = new ScrollFollow.Glide();
+        assertEquals(0, moving.place(0, 4_000 * ms, 4_000 * ms, true));
+        assertEquals(800, quiet.place(800, 4_000 * ms, 4_000 * ms, true));
+        int stepped = moving.place(32, 4_016 * ms, 4_016 * ms, true);
+        assertTrue(stepped >= 24 && stepped <= 36);
+        // No new reading for the second block. It still moves with the page, and not a line past its text.
+        int coast = quiet.place(800, 4_000 * ms, 4_016 * ms, true);
+        assertTrue(coast > 800);
+        assertTrue(coast - 800 <= 10);
+        assertTrue(quiet.animating(4_008 * ms));
+        // A fresh reading that did not move drops that block's extra lead.
+        int held = quiet.place(800, 4_024 * ms, 4_024 * ms, true);
+        assertTrue(Math.abs(held - 800) <= 10);
     }
 
     @Test public void correctedOnScreenTopReplacesTheStaleBinding() {

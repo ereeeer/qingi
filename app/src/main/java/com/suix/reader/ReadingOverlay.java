@@ -808,7 +808,9 @@ final class ReadingOverlay extends View {
         requestRefresh(moving);
         recordDraw(drawStarted, moving, frameApplied, protectedAreas.size());
         if (moving && frameApplied > 0 || needEvidence) requestMeasuredAnchor.run();
-        if (settling || gliding) postInvalidateOnAnimation();
+        // Every frame while the page is moving, so a block that has not been
+        // sampled again still gets the same slide as the ones that have.
+        if (settling || gliding || moving) postInvalidateOnAnimation();
     }
 
     private boolean settleSafe(TextRegion region, int dy) {

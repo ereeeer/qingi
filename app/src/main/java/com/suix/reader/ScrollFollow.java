@@ -100,37 +100,52 @@ final class ScrollFollow {
     }
 
     /**
-     * Continuous slide at the page rate. A step the size of the text is followed.
-     * A few pixels of accessibility noise is not: landing on every sample is what
-     * made the block hop up and down.
+     * One page rate, applied to every block. A block that has not been sampled
+     * again still slides with the blocks that have. A few pixels of noise do not
+     * hop it, and a fresh still reading does not keep an extra lead.
      */
     static final class Glide {
         private static final long MS = 1_000_000L;
         /** Sign-flips of about this size showed up as fast little jumps on device. */
         private static final float NOISE = 8f;
-        private boolean has;
+        /** How far a block may run past its last real sample. More than this uncovers English. */
+        private static final float LEAD_CAP = 10f;
+        private static float sharedVelocity;
+        private static long sharedAt = Long.MIN_VALUE;
+
+        /** Tests start from a quiet page. Production calls replace the rate on the next real step. */
+        static void resetShared() {
+            sharedVelocity = 0f;
+            sharedAt = Long.MIN_VALUE;
+        }
+
+        private boolean has, followPage = true;
         private float shown, sample, velocity;
         private long sampleAt = Long.MIN_VALUE, drawnAt;
 
         int place(int measured, long measuredAt, long now, boolean moving) {
             if (!moving || !has || measuredAt <= 0) {
-                snap(measured, measuredAt > 0 ? measuredAt : now, now);
+                // A first sample joins the page. Stopping the gesture does not.
+                snap(measured, measuredAt > 0 ? measuredAt : now, now, moving && !has);
                 return measured;
             }
-            if (measuredAt > sampleAt) accept(measured, measuredAt);
+            boolean newer = measuredAt > sampleAt;
+            boolean rewritten = measuredAt >= sampleAt && Math.round(sample) != measured;
+            if (newer || rewritten) accept(measured, measuredAt, now);
             float frame = (now - drawnAt) / (float) MS;
             if (frame < 1f) frame = 1f;
             else if (frame > 32f) frame = 32f;
             float age = (now - sampleAt) / (float) MS;
-            if (age > 48f) velocity = 0f;
+            if (age > 64f) velocity = 0f;
+            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
             float lead = 0f;
-            if (velocity != 0f && age >= 0f && age <= 48f) {
-                lead = velocity * Math.min(age, 12f);
-                if (lead > 16f) lead = 16f;
-                else if (lead < -16f) lead = -16f;
+            if (rate != 0f && age > 0f && age <= 64f) {
+                lead = rate * Math.min(age, 10f);
+                if (lead > LEAD_CAP) lead = LEAD_CAP;
+                else if (lead < -LEAD_CAP) lead = -LEAD_CAP;
             }
             float error = sample + lead - shown;
-            float page = Math.abs(velocity) * frame;
+            float page = Math.abs(rate) * frame;
             float step = 0f;
             if (Math.abs(error) > 0.5f && (page >= 0.4f || Math.abs(error) > NOISE)) {
                 float limit = page >= 0.4f ? page : 3f;
@@ -141,32 +156,36 @@ final class ScrollFollow {
             return Math.round(shown);
         }
 
-        /** True while the block is still sliding with the page. */
+        /** True while this block, or the page it belongs to, is still sliding. */
         boolean animating(long now) {
             if (!has) return false;
             float age = (now - sampleAt) / (float) MS;
-            return velocity != 0f && age >= 0f && age < 48f
-                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 48f;
+            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
+            return rate != 0f && age >= 0f && age < 64f
+                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 64f;
         }
 
-        private void accept(int measured, long measuredAt) {
-            float gap = (measuredAt - sampleAt) / (float) MS;
+        private void accept(int measured, long measuredAt, long now) {
+            float gap = measuredAt > sampleAt
+                    ? (measuredAt - sampleAt) / (float) MS
+                    : Math.max(8f, (now - drawnAt) / (float) MS);
             float distance = measured - sample;
             if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
-                snap(measured, measuredAt, measuredAt);
+                snap(measured, measuredAt, now, false);
                 return;
             }
             if (gap < 2f) return;
             if (Math.abs(distance) < 1f) {
+                // Measured again and it did not move. Do not keep an extra lead
+                // on this frame. The page rate stays for every other block.
                 velocity = 0f;
                 sampleAt = measuredAt;
                 return;
             }
-            // A few pixels either way is the accessibility wobble, not the page.
-            // Keep the clock fresh so a pause cannot turn the next wobble into a jump.
+            // A few pixels the other way is wobble. Same-direction drift accumulates
+            // until it is a real step, so a slow page still starts the slide.
             if (Math.abs(distance) <= NOISE) {
                 if (velocity != 0f && Math.signum(distance) != Math.signum(velocity)) velocity = 0f;
-                sampleAt = measuredAt;
                 return;
             }
             float v = distance / gap;
@@ -174,12 +193,22 @@ final class ScrollFollow {
             else velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.45f + v * 0.55f;
             sample = measured;
             sampleAt = measuredAt;
+            followPage = true;
+            sharedVelocity = velocity;
+            sharedAt = measuredAt;
         }
 
-        private void snap(float y, long at, long now) {
+        private static float shared(long now) {
+            if (sharedAt == Long.MIN_VALUE || now < sharedAt) return 0f;
+            if ((now - sharedAt) / (float) MS > 56f) return 0f;
+            return sharedVelocity;
+        }
+
+        private void snap(float y, long at, long now, boolean follow) {
             has = true;
             shown = sample = y;
             velocity = 0f;
+            followPage = follow;
             sampleAt = at;
             drawnAt = now;
         }
