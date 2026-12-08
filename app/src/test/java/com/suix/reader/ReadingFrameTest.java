@@ -23,6 +23,12 @@ public class ReadingFrameTest {
         assertFalse(ReadingFrame.hasVisibleTranslation(48, 172, 254, 1540));
     }
 
+    @Test public void aParagraphAwayIsNotPaintedOnTheWrongEnglish() {
+        assertFalse(ReadingFrame.closeEnoughToPaint(200, 400, 48));
+        assertTrue(ReadingFrame.closeEnoughToPaint(380, 400, 48));
+        assertTrue(ReadingFrame.closeEnoughToPaint(400, 430, 0));
+    }
+
     @Test public void aCutLineIsDroppedInsteadOfPaintingHalfAGlyph() {
         assertEquals(180, ReadingFrame.fullLineBottom(100, 40, 199));
         assertEquals(180, ReadingFrame.fullLineBottom(100, 40, 200));

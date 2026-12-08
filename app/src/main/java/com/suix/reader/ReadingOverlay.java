@@ -733,8 +733,16 @@ final class ReadingOverlay extends View {
             if (moving && !region.fromImage) {
                 long measuredAt = patch.finalAt > 0 && patch.finalAt != Long.MAX_VALUE
                         ? patch.finalAt : drawSampleNanos;
-                int shown = patch.state.glide.place(region.bounds.top, measuredAt, drawSampleNanos, true);
-                int glideDy = shown - region.bounds.top;
+                int measuredTop = region.bounds.top;
+                int shown = patch.state.glide.place(measuredTop, measuredAt, drawSampleNanos, true);
+                int glideDy = shown - measuredTop;
+                // A block still a paragraph away from its source would paint Chinese
+                // on the wrong English. Keep catching up, but do not draw it yet.
+                if (!ReadingFrame.closeEnoughToPaint(shown, measuredTop, Math.round(region.lineHeight))) {
+                    gliding = true;
+                    frameSkipped++;
+                    continue;
+                }
                 if (glideDy != 0) {
                     drawRect.set(region.bounds);
                     drawRect.offset(0, glideDy);
@@ -800,7 +808,7 @@ final class ReadingOverlay extends View {
         requestRefresh(moving);
         recordDraw(drawStarted, moving, frameApplied, protectedAreas.size());
         if (moving && frameApplied > 0 || needEvidence) requestMeasuredAnchor.run();
-        if (settling || gliding || moving) postInvalidateOnAnimation();
+        if (settling || gliding) postInvalidateOnAnimation();
     }
 
     private boolean settleSafe(TextRegion region, int dy) {
@@ -861,6 +869,20 @@ final class ReadingOverlay extends View {
         return false;
     }
 
+    /** Top of a control that cuts this rectangle, so a line is not sliced by the composer. */
+    private int obstacleTop(int left, int top, int right, int bottom) {
+        int limit = bottom;
+        for (Rect area : protectedAreas) {
+            if (area.top > top && area.top < limit && area.left < right && area.right > left)
+                limit = area.top;
+        }
+        for (Rect area : otherWindows) {
+            if (area.top > top && area.top < limit && area.left < right && area.right > left)
+                limit = area.top;
+        }
+        return limit;
+    }
+
     private void requestRefresh(boolean moving) {
         if (android.os.Build.VERSION.SDK_INT >= 35 && highRefresh != moving) {
             highRefresh = moving;
@@ -887,8 +909,18 @@ final class ReadingOverlay extends View {
         // Glyph ink is often inset from the line box. Cover the whole tracked
         // rectangle, with a little padding, so English does not show at the edges
         // or in the seam to the next block. The loops below still clip neighbors.
-        CoverGeometry.padToBounds(sourceMask, box.left, box.top, box.right, box.bottom,
+        int columnLeft = patch.column.left();
+        int columnRight = patch.column.right();
+        CoverGeometry.padToBounds(sourceMask,
+                Math.min(box.left, columnLeft), box.top,
+                Math.max(box.right, columnRight), box.bottom,
                 Math.max(2, Math.round(2 * density)));
+        int obstacle = obstacleTop(sourceMask.left, sourceMask.top, sourceMask.right, sourceMask.bottom);
+        if (obstacle < sourceMask.bottom) {
+            int pitch = Math.max(1, Math.round(region.lineHeight));
+            sourceMask.bottom = Math.max(sourceMask.top,
+                    ReadingFrame.fullLineBottom(sourceMask.top, pitch, obstacle));
+        }
         if (!box.equals(sourceMask)) {
             for (Rect neighbor : surroundingText) {
                 if (!Rect.intersects(neighbor, box) && Rect.intersects(neighbor, sourceMask)) {
@@ -1054,7 +1086,9 @@ final class ReadingOverlay extends View {
                     patch.state.rhythmicTextHeight = plan.layout.getHeight();
                 }
             }
-            int desired = shift == ParagraphRhythm.SEPARATE ? 0 : shift;
+            // While scrolling, keep the Chinese on the mask. A paragraph-gap
+            // shift during motion uncovers English and then snaps at the boundary.
+            int desired = moving || shift == ParagraphRhythm.SEPARATE ? 0 : shift;
             int step = moving ? Math.max(2, plan.pitch / 10) : Math.max(8, plan.pitch / 2);
             int eased = ParagraphRhythm.easedShift(patch.state.rhythmOffset, desired, step);
             patch.state.rhythmOffset = eased;
@@ -1352,8 +1386,10 @@ final class ReadingOverlay extends View {
         if (patch.complexClip) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CLIP_OBSTRUCTION, 1);
         boolean truncated = viewportClipsInk || heightClipsInk || (clipFlags & 32) != 0 || patch.complexClip || !didApply;
         int linePitch = plan.pitch > 0 ? plan.pitch : Math.max(1, presentedLayout.getHeight());
-        int fullBottom = ReadingFrame.fullLineBottom(translationTop, linePitch,
-                Math.min(bottom, visibleBottom));
+        int limit = Math.min(bottom, visibleBottom);
+        int obstacle = obstacleTop(left, translationTop, left + presentedLayout.getWidth(), limit);
+        if (obstacle < limit) limit = obstacle;
+        int fullBottom = ReadingFrame.fullLineBottom(translationTop, linePitch, limit);
         if (fullBottom < translationBottom) canvas.clipRect(left - 8, top, left + presentedLayout.getWidth() + 8,
                 Math.max(top, fullBottom));
         canvas.translate(patch.column.left() + fitted.padding, top);

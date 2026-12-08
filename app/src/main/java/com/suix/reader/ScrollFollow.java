@@ -100,69 +100,32 @@ final class ScrollFollow {
     }
 
     /**
-     * Draws between accessibility samples. A new node position is caught up over
-     * a few frames instead of replacing the previous draw in one cut, and frames
-     * with no new sample keep moving at the recent speed.
+     * Stick to a trusted source position. Do not invent a faster slide.
+     * A new measurement is drawn where the text is. Until the next one arrives,
+     * the overlay stays put instead of coasting ahead of the page.
      */
     static final class Glide {
-        private static final long MS = 1_000_000L;
-        private static final float MAX_SPEED = 6f;
-        private float drawn = Float.NaN;
-        private float sample, velocity;
-        private long sampleAt = Long.MIN_VALUE, drawnAt;
+        private boolean has;
+        private int shown;
+        private long sampleAt = Long.MIN_VALUE;
 
         int place(int measured, long measuredAt, long now, boolean moving) {
-            if (!moving || Float.isNaN(drawn) || measuredAt <= 0) {
-                snap(measured, measuredAt > 0 ? measuredAt : now, now);
+            if (!moving || !has || measuredAt <= 0 || measuredAt > sampleAt) {
+                lock(measured, measuredAt > 0 ? measuredAt : now);
                 return measured;
             }
-            if (measuredAt > sampleAt) {
-                float gap = (measuredAt - sampleAt) / (float) MS;
-                float distance = measured - sample;
-                // A multi-line jump is a late correction, not a scroll speed.
-                // Using it as velocity flings the block past the text.
-                if (gap >= 2f && gap <= 90f && Math.abs(distance) <= 80f) {
-                    float v = distance / gap;
-                    if (v > MAX_SPEED) v = MAX_SPEED;
-                    else if (v < -MAX_SPEED) v = -MAX_SPEED;
-                    if (Math.abs(v) < 0.2f) velocity = 0f;
-                    else if (velocity != 0f && Math.signum(v) != Math.signum(velocity)) velocity = v;
-                    else velocity = velocity * 0.35f + v * 0.65f;
-                } else velocity = 0f;
-                sample = measured;
-                sampleAt = measuredAt;
-            }
-            float age = (now - sampleAt) / (float) MS;
-            if (age < 0f) age = 0f;
-            else if (age > 16f) age = 16f;
-            float target = sample + velocity * age;
-            float frame = (now - drawnAt) / (float) MS;
-            if (frame < 1f) frame = 1f;
-            else if (frame > 28f) frame = 28f;
-            float error = target - drawn;
-            float expected = Math.abs(velocity) * frame;
-            float catchUp = Math.min(28f, Math.max(6f, Math.abs(error) * 0.45f));
-            float limit = Math.min(28f, expected + catchUp);
-            if (Math.abs(error) > limit) error = Math.copySign(limit, error);
-            drawn += error;
-            drawnAt = now;
-            return Math.round(drawn);
+            // Same source sample on a later frame. Stay with the text.
+            // Do not coast or catch up on a speed of our own.
+            return shown;
         }
 
-        /** True while another frame would still move the block. */
-        boolean animating(long now) {
-            if (Float.isNaN(drawn)) return false;
-            float age = (now - sampleAt) / (float) MS;
-            float coastAge = age < 0f ? 0f : Math.min(age, 16f);
-            return Math.abs(drawn - (sample + velocity * coastAge)) > 1.25f
-                    || velocity != 0f && age >= 0f && age < 16f;
-        }
+        /** No independent animation. The page's own samples are the motion. */
+        boolean animating(long now) { return false; }
 
-        private void snap(float y, long at, long now) {
-            drawn = sample = y;
-            velocity = 0f;
+        private void lock(int y, long at) {
+            has = true;
+            shown = y;
             sampleAt = at;
-            drawnAt = now;
         }
     }
 }

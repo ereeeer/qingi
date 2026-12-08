@@ -63,6 +63,12 @@ final class ReadingFrame {
     }
 
     /** Bottom of the last whole line that fits. A cut line is omitted instead of drawing a broken glyph. */
+    /** Don't paint a translation that is still a paragraph away from the source. */
+    static boolean closeEnoughToPaint(int drawnTop, int measuredTop, int lineHeight) {
+        int limit = Math.max(36, lineHeight > 0 ? lineHeight : 36);
+        return Math.abs((long) drawnTop - measuredTop) <= limit;
+    }
+
     static int fullLineBottom(int firstTop, int pitch, int limit) {
         if (pitch <= 0 || limit <= firstTop) return firstTop;
         return firstTop + ((limit - firstTop) / pitch) * pitch;

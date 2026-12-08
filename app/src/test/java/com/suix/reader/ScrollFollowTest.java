@@ -63,30 +63,17 @@ public class ScrollFollowTest {
         assertEquals(11, ScrollFollow.containerDx(100f, 111f));
     }
 
-    @Test public void scrollStepsAreSpreadAcrossFramesInsteadOfTeleporting() {
+    @Test public void trustedSourceIsDrawnWhereItIsNotOnAFasterSlide() {
         long ms = 1_000_000L;
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
-        assertEquals(212, glide.place(212, 1_000 * ms, 1_000 * ms, true));
-        assertEquals(212, glide.place(212, 1_000 * ms, 1_008 * ms, true));
-        // 2.37 log: the block sat at 212 and the node was already at 417.
-        int first = glide.place(417, 1_014 * ms, 1_014 * ms, true);
-        assertTrue(first > 212 && first < 417);
-        assertTrue(first - 212 <= 28);
-        int later = first;
-        for (int i = 1; i <= 12; i++) later = glide.place(417, 1_014 * ms, (1_014 + i * 8L) * ms, true);
-        assertEquals(417, later);
-        assertFalse(glide.animating((1_014 + 12 * 8L) * ms));
-    }
-
-    @Test public void steadyScrollKeepsMovingBetweenSamples() {
-        long ms = 1_000_000L;
-        ScrollFollow.Glide glide = new ScrollFollow.Glide();
-        glide.place(0, 2_000 * ms, 2_000 * ms, true);
-        glide.place(28, 2_014 * ms, 2_014 * ms, true);
-        int coast = glide.place(28, 2_014 * ms, 2_022 * ms, true);
-        assertTrue(coast > 28);
-        assertTrue(coast - 28 <= 28);
-        assertEquals(80, glide.place(80, 2_040 * ms, 2_040 * ms, false));
+        assertEquals(0, glide.place(0, 2_000 * ms, 2_000 * ms, true));
+        assertEquals(12, glide.place(12, 2_008 * ms, 2_008 * ms, true));
+        assertEquals(24, glide.place(24, 2_016 * ms, 2_016 * ms, true));
+        // No new sample: stay with the last text position. Do not skate ahead.
+        assertEquals(24, glide.place(24, 2_016 * ms, 2_024 * ms, true));
+        assertFalse(glide.animating(2_024 * ms));
+        // A fresh node, even far away, is where the text is now. Lock to it.
+        assertEquals(417, glide.place(417, 2_030 * ms, 2_030 * ms, true));
     }
 
     @Test public void correctedOnScreenTopReplacesTheStaleBinding() {
