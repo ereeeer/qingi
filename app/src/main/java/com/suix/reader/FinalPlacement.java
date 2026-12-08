@@ -1,0 +1,94 @@
+package com.suix.reader;
+
+/** Last gate before touching the canvas; authority comes only from actual observations. */
+final class FinalPlacement {
+    static final int NONE = 0, TOP = 1, BOTTOM = 2;
+    static final int SHOW = 0, FAR = 1, HOLD = 2;
+    private static final long MS = 1_000_000L;
+    static final long REFERENCE_MS = 36, SETTLE_MS = 56;
+
+    static int edge(int top, int bottom, int clipTop, int clipBottom) {
+        if (top > clipTop + 1) return TOP;
+        if (bottom < clipBottom - 1) return BOTTOM;
+        return NONE;
+    }
+
+    static final class Evidence {
+        private long sampledAt, recentStableAt, holdSince;
+        private int point, left, edge, stable, reason;
+        private boolean held;
+
+        void observe(int mode, int x, int y, long sample) {
+            if (mode == NONE || sample <= sampledAt) return;
+            if (held && sample > holdSince) {
+                boolean agrees = recentStableAt != 0 && mode == edge
+                        && ScrollFollow.current(recentStableAt, sample, 72)
+                        && Math.abs((long) y - point) <= 48 && Math.abs((long) x - left) <= 24;
+                stable = agrees ? Math.min(2, stable + 1) : 1;
+                recentStableAt = sample;
+            }
+            left = x;
+            point = y;
+            edge = mode;
+            sampledAt = sample;
+        }
+
+        void verified(int mode, int x, int y, long sample) {
+            held = false;
+            holdSince = recentStableAt = 0;
+            stable = 0;
+            observe(mode, x, y, sample);
+        }
+
+        boolean wouldBeFar(int x, int top, int bottom, long now) {
+            return ScrollFollow.current(sampledAt, now, REFERENCE_MS)
+                    && (Math.abs((long) left - x) > ScrollFollow.LOST_PX
+                    || Math.abs((long) point - (edge == TOP ? top : bottom)) > ScrollFollow.LOST_PX);
+        }
+
+        // Project the independent witness to the same captured frame as the overlay.
+        // Never allow optical motion alone to clear a held or missing source anchor.
+        boolean agreesInFrame(int x, int top, int bottom, long now, VisualTrail trail) {
+            if (held || !ScrollFollow.current(sampledAt, now, REFERENCE_MS)) return false;
+            int shift = trail.trackedDisplacement(sampledAt, now);
+            return shift != VisualTrail.UNTRACKED && Math.abs((long) left - x) <= 24
+                    && Math.abs((long) point + shift - (edge == TOP ? top : bottom)) <= 44;
+        }
+
+        int check(int x, int top, int bottom, long now) {
+            boolean fresh = ScrollFollow.current(sampledAt, now, REFERENCE_MS);
+            if (wouldBeFar(x, top, bottom, now)) {
+                if (!held || holdSince != sampledAt) {
+                    held = true;
+                    holdSince = sampledAt;
+                    recentStableAt = 0;
+                    stable = 0;
+                }
+                return FAR;
+            }
+            if (held) {
+                if (!fresh || stable < 2 || Math.abs((long) point - (edge == TOP ? top : bottom)) > 44
+                        || Math.abs((long) left - x) > 24) return HOLD;
+                held = false;
+            }
+            return SHOW;
+        }
+
+        boolean reasonChanged(int next) {
+            boolean changed = next != reason;
+            reason = next;
+            return changed;
+        }
+    }
+
+    static int correction(int previousY, int targetY, long began, long now) {
+        long delta = (long) previousY - targetY;
+        if (Math.abs(delta) > 48 || !ScrollFollow.current(began, now, SETTLE_MS)) return 0;
+        double p = (now - began) / (SETTLE_MS * (double) MS);
+        return (int) Math.round(delta * (1 - p * p * (3 - 2 * p)));
+    }
+
+    static boolean ocrAllowed(boolean hasReadableText, long lastMotion, long now) {
+        return !hasReadableText && (lastMotion == 0 || now - lastMotion >= 150);
+    }
+}

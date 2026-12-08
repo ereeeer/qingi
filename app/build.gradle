@@ -1,0 +1,52 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.suix.reader'
+    compileSdk 35
+
+    if (providers.gradleProperty("phoneApk").isPresent()) {
+        packaging { jniLibs { useLegacyPackaging = true } }
+    }
+
+    defaultConfig {
+        applicationId 'com.suix.reader'
+        minSdk 26
+        targetSdk 35
+        versionCode 51
+        versionName '2.39-lite'
+        if (providers.gradleProperty("phoneApk").isPresent()) {
+            ndk { abiFilters 'arm64-v8a' }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (providers.gradleProperty('litePreview').isPresent()) {
+                applicationIdSuffix '.lite'
+                resValue 'string', 'app_name', '轻译（轻量测试）'
+            } else if (providers.gradleProperty('sideBySide').isPresent()) {
+                applicationIdSuffix '.preview'
+                resValue 'string', 'app_name', '轻译（测试）'
+            }
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'org.opencv:opencv:4.12.0'
+    implementation 'com.google.mlkit:translate:17.0.3'
+    implementation 'com.google.mlkit:language-id:17.0.6'
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+    implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+}
