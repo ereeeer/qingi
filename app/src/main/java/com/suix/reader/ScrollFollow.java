@@ -100,117 +100,39 @@ final class ScrollFollow {
     }
 
     /**
-     * One page rate, applied to every block. A block that has not been sampled
-     * again still slides with the blocks that have. A few pixels of noise do not
-     * hop it, and a fresh still reading does not keep an extra lead.
+     * Pin the block to the trusted source position. Between samples it stays
+     * there. A few pixels of wobble are not a new position.
      */
     static final class Glide {
-        private static final long MS = 1_000_000L;
-        /** Sign-flips of about this size showed up as fast little jumps on device. */
-        private static final float NOISE = 8f;
-        /** How far a block may run past its last real sample. More than this uncovers English. */
-        private static final float LEAD_CAP = 10f;
-        private static float sharedVelocity;
-        private static long sharedAt = Long.MIN_VALUE;
-
-        /** Tests start from a quiet page. Production calls replace the rate on the next real step. */
-        static void resetShared() {
-            sharedVelocity = 0f;
-            sharedAt = Long.MIN_VALUE;
-        }
-
-        private boolean has, followPage = true;
-        private float shown, sample, velocity;
-        private long sampleAt = Long.MIN_VALUE, drawnAt;
+        /** Sign-flips of about this size are accessibility wobble, not a jump to follow. */
+        private static final int NOISE = 8;
+        private boolean has;
+        private int shown;
+        private long sampleAt = Long.MIN_VALUE;
 
         int place(int measured, long measuredAt, long now, boolean moving) {
             if (!moving || !has || measuredAt <= 0) {
-                // A first sample joins the page. Stopping the gesture does not.
-                snap(measured, measuredAt > 0 ? measuredAt : now, now, moving && !has);
+                lock(measured, measuredAt > 0 ? measuredAt : now);
                 return measured;
             }
-            boolean newer = measuredAt > sampleAt;
-            boolean rewritten = measuredAt >= sampleAt && Math.round(sample) != measured;
-            if (newer || rewritten) accept(measured, measuredAt, now);
-            float frame = (now - drawnAt) / (float) MS;
-            if (frame < 1f) frame = 1f;
-            else if (frame > 32f) frame = 32f;
-            float age = (now - sampleAt) / (float) MS;
-            if (age > 64f) velocity = 0f;
-            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            float lead = 0f;
-            if (rate != 0f && age > 0f && age <= 64f) {
-                lead = rate * Math.min(age, 10f);
-                if (lead > LEAD_CAP) lead = LEAD_CAP;
-                else if (lead < -LEAD_CAP) lead = -LEAD_CAP;
-            }
-            float error = sample + lead - shown;
-            float page = Math.abs(rate) * frame;
-            float step = 0f;
-            if (Math.abs(error) > 0.5f && (page >= 0.4f || Math.abs(error) > NOISE)) {
-                float limit = page >= 0.4f ? page : 3f;
-                step = Math.copySign(Math.min(Math.abs(error), limit), error);
-            }
-            shown += step;
-            drawnAt = now;
-            return Math.round(shown);
-        }
-
-        /** True while this block, or the page it belongs to, is still sliding. */
-        boolean animating(long now) {
-            if (!has) return false;
-            float age = (now - sampleAt) / (float) MS;
-            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            return rate != 0f && age >= 0f && age < 64f
-                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 64f;
-        }
-
-        private void accept(int measured, long measuredAt, long now) {
-            float gap = measuredAt > sampleAt
-                    ? (measuredAt - sampleAt) / (float) MS
-                    : Math.max(8f, (now - drawnAt) / (float) MS);
-            float distance = measured - sample;
-            if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
-                snap(measured, measuredAt, now, false);
-                return;
-            }
-            if (gap < 2f) return;
-            if (Math.abs(distance) < 1f) {
-                // Measured again and it did not move. Do not keep an extra lead
-                // on this frame. The page rate stays for every other block.
-                velocity = 0f;
-                sampleAt = measuredAt;
-                return;
-            }
-            // A few pixels the other way is wobble. Same-direction drift accumulates
-            // until it is a real step, so a slow page still starts the slide.
+            // A late packet must not pull the block off the position already pinned.
+            if (measuredAt < sampleAt) return shown;
+            int distance = measured - shown;
             if (Math.abs(distance) <= NOISE) {
-                if (velocity != 0f && Math.signum(distance) != Math.signum(velocity)) velocity = 0f;
-                return;
+                if (measuredAt > sampleAt) sampleAt = measuredAt;
+                return shown;
             }
-            float v = distance / gap;
-            if (velocity != 0f && Math.signum(v) != Math.signum(velocity)) velocity = v * 0.45f;
-            else velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.45f + v * 0.55f;
-            sample = measured;
-            sampleAt = measuredAt;
-            followPage = true;
-            sharedVelocity = velocity;
-            sharedAt = measuredAt;
+            lock(measured, measuredAt);
+            return measured;
         }
 
-        private static float shared(long now) {
-            if (sharedAt == Long.MIN_VALUE || now < sharedAt) return 0f;
-            if ((now - sharedAt) / (float) MS > 56f) return 0f;
-            return sharedVelocity;
-        }
+        /** The block does not move on its own. The next source sample is the motion. */
+        boolean animating(long now) { return false; }
 
-        private void snap(float y, long at, long now, boolean follow) {
+        private void lock(int y, long at) {
             has = true;
-            shown = sample = y;
-            velocity = 0f;
-            followPage = follow;
+            shown = y;
             sampleAt = at;
-            drawnAt = now;
         }
     }
 }
