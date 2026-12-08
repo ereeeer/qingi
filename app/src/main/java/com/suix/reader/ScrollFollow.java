@@ -233,4 +233,45 @@ final class ScrollFollow {
             drawnAt = now;
         }
     }
+
+    /**
+     * Two adjacent paragraphs are the ends of one bridge. An end that jumps
+     * alone keeps the other end's last stable side. The block between them
+     * stays on that span and cannot teleport by itself.
+     */
+    static final class Bridge {
+        static int[] ends(int upperNow, int lowerNow, int lastUpper, int lastLower) {
+            int du = upperNow - lastUpper;
+            int dl = lowerNow - lastLower;
+            boolean upperTrusted = Math.abs(du) <= MAX_CONTAINER_STEP_PX;
+            boolean lowerTrusted = Math.abs(dl) <= MAX_CONTAINER_STEP_PX;
+            int upper;
+            int lower;
+            if (upperTrusted && lowerTrusted) {
+                upper = upperNow;
+                lower = lowerNow;
+            } else if (upperTrusted) {
+                upper = upperNow;
+                lower = lastLower + du;
+            } else if (lowerTrusted) {
+                lower = lowerNow;
+                upper = lastUpper + dl;
+            } else {
+                upper = lastUpper;
+                lower = lastLower;
+            }
+            int gap = Math.max(0, lastLower - lastUpper);
+            if (lower < upper) lower = upper + gap;
+            return new int[] { upper, lower };
+        }
+
+        static int middle(int upper, int lower, int lastUpper, int lastLower, int lastMiddle) {
+            int span = lastLower - lastUpper;
+            if (span <= 0 || lower <= upper) return upper;
+            float fraction = (lastMiddle - lastUpper) / (float) span;
+            if (fraction < 0f) fraction = 0f;
+            else if (fraction > 1f) fraction = 1f;
+            return upper + Math.round((lower - upper) * fraction);
+        }
+    }
 }

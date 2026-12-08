@@ -94,6 +94,8 @@ final class ReadingOverlay extends View {
         int visualEaseFrom, visualEaseTo;
         int settleY;
         int rhythmOffset, predecessorFromTop, rhythmicTextHeight;
+        int bridgeTop;
+        boolean bridgeReady;
         DirectPlacement.Source direct;
         PresentedKey paintedKey;
         Fitted paintedFit;
@@ -764,6 +766,7 @@ final class ReadingOverlay extends View {
             }
             candidates.add(patch);
         }
+        pinBridges(candidates);
         for (Patch patch : candidates) {
             if (moving && conflictsWithVerifiedNeighbor(patch)) {
                 requestPriorityAnchor.accept(patch.region);
@@ -854,6 +857,85 @@ final class ReadingOverlay extends View {
 
     int diagnosticRefreshHz() { return displayHz; }
     boolean hasTranslations() { return !patches.isEmpty(); }
+
+    /** Pin the paragraph above and the one below, then keep the span between them. */
+    private void pinBridges(List<Patch> blocks) {
+        if (!moving || blocks.size() < 2) {
+            for (Patch patch : blocks) rememberBridge(patch);
+            return;
+        }
+        int slop = Math.max(12, Math.round(24 * density));
+        boolean[] used = new boolean[blocks.size()];
+        for (int i = 0; i < blocks.size(); i++) {
+            if (used[i] || blocks.get(i).region.fromImage) continue;
+            int[] run = new int[blocks.size()];
+            int count = 0;
+            run[count++] = i;
+            used[i] = true;
+            boolean grew = true;
+            while (grew) {
+                grew = false;
+                for (int j = 0; j < blocks.size(); j++) {
+                    if (used[j] || blocks.get(j).region.fromImage) continue;
+                    int near = run[count - 1];
+                    if (!bridgeNeighbors(blocks.get(near), blocks.get(j), slop)
+                            && !bridgeNeighbors(blocks.get(j), blocks.get(near), slop)) continue;
+                    run[count++] = j;
+                    used[j] = true;
+                    grew = true;
+                }
+            }
+            if (count < 2) continue;
+            for (int a = 1; a < count; a++) {
+                int key = run[a];
+                int b = a;
+                while (b > 0 && blocks.get(run[b - 1]).region.bounds.top
+                        > blocks.get(key).region.bounds.top) {
+                    run[b] = run[b - 1];
+                    b--;
+                }
+                run[b] = key;
+            }
+            int[] now = new int[count];
+            int[] last = new int[count];
+            for (int n = 0; n < count; n++) {
+                Patch patch = blocks.get(run[n]);
+                now[n] = patch.region.bounds.top;
+                last[n] = patch.state.bridgeReady ? patch.state.bridgeTop : now[n];
+            }
+            int[] pinned = new int[count];
+            int[] ends = ScrollFollow.Bridge.ends(now[0], now[count - 1], last[0], last[count - 1]);
+            pinned[0] = ends[0];
+            pinned[count - 1] = ends[1];
+            for (int n = 1; n < count - 1; n++) {
+                pinned[n] = ScrollFollow.Bridge.middle(ends[0], ends[1], last[0], last[count - 1], last[n]);
+            }
+            for (int n = 0; n < count; n++) moveBridge(blocks.get(run[n]), pinned[n]);
+        }
+        for (Patch patch : blocks) rememberBridge(patch);
+    }
+
+    private static boolean bridgeNeighbors(Patch upper, Patch lower, int slop) {
+        if (upper.region.group == 0 || upper.region.group != lower.region.group) return false;
+        if (Math.abs(upper.region.bounds.left - lower.region.bounds.left) > slop) return false;
+        return lower.region.bounds.top >= upper.region.bounds.top;
+    }
+
+    private void moveBridge(Patch patch, int top) {
+        int dy = top - patch.region.bounds.top;
+        if (dy == 0) return;
+        drawRect.set(patch.region.bounds);
+        drawRect.offset(0, dy);
+        if (patch.region.clip != null && !Rect.intersects(drawRect, patch.region.clip)) return;
+        patch.region = patch.region.atPosition(drawRect, patch.region.clip);
+        patch.background = shader(patch.region);
+        patch.visibleSource.offset(0, dy);
+    }
+
+    private static void rememberBridge(Patch patch) {
+        patch.state.bridgeTop = patch.region.bounds.top;
+        patch.state.bridgeReady = true;
+    }
 
     private boolean conflictsWithVerifiedNeighbor(Patch patch) {
         TextRegion row = patch.region;

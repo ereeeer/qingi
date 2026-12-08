@@ -138,6 +138,28 @@ public class ScrollFollowTest {
         assertTrue(Math.abs(held - 800) <= 10);
     }
 
+    @Test public void twoParagraphEndsHoldTheBlockBetweenThem() {
+        // Last stable span: 100 above, 250 in the middle, 400 below.
+        int[] held = ScrollFollow.Bridge.ends(120, 700, 100, 400);
+        // The lower reading jumped alone. It keeps the upper end's motion.
+        assertEquals(120, held[0]);
+        assertEquals(420, held[1]);
+        assertEquals(270, ScrollFollow.Bridge.middle(held[0], held[1], 100, 400, 250));
+        // Both ends trusted and moving together: the span moves as one piece.
+        int[] both = ScrollFollow.Bridge.ends(80, 380, 100, 400);
+        assertEquals(80, both[0]);
+        assertEquals(380, both[1]);
+        assertEquals(230, ScrollFollow.Bridge.middle(both[0], both[1], 100, 400, 250));
+        // Only the lower end is trusted. The upper end stays on its last stable side.
+        int[] lowerOnly = ScrollFollow.Bridge.ends(500, 415, 100, 400);
+        assertEquals(115, lowerOnly[0]);
+        assertEquals(415, lowerOnly[1]);
+        // Neither reading is usable. Both ends stay put.
+        int[] neither = ScrollFollow.Bridge.ends(900, 1200, 100, 400);
+        assertEquals(100, neither[0]);
+        assertEquals(400, neither[1]);
+    }
+
     @Test public void aFarReadingIsHeldUntilASecondSampleAgrees() {
         long ms = 1_000_000L;
         ScrollFollow.Glide.resetShared();
