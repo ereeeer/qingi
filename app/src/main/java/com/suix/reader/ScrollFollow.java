@@ -110,7 +110,6 @@ final class ScrollFollow {
         private static final float NOISE = 8f;
         /** How far a block may run past its last real sample. More than this uncovers English. */
         private static final float LEAD_CAP = 10f;
-        private static final float RATE_MS = 80f;
         private static float sharedVelocity;
         private static long sharedAt = Long.MIN_VALUE;
 
@@ -136,16 +135,12 @@ final class ScrollFollow {
             float frame = (now - drawnAt) / (float) MS;
             if (frame < 1f) frame = 1f;
             else if (frame > 32f) frame = 32f;
-            // An anchor timestamp can be much older than this frame. Judging the
-            // slide by that old clock made some blocks expire while others moved.
-            float sinceSample = (now - sampleAt) / (float) MS;
-            if (sinceSample > RATE_MS) velocity = 0f;
+            float age = (now - sampleAt) / (float) MS;
+            if (age > 64f) velocity = 0f;
             float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            float leadAge = velocity != 0f ? sinceSample : (now - sharedAt) / (float) MS;
-            if (rate != 0f && leadAge <= 0f) leadAge = frame;
             float lead = 0f;
-            if (rate != 0f && leadAge > 0f && leadAge <= RATE_MS) {
-                lead = rate * Math.min(leadAge, 10f);
+            if (rate != 0f && age > 0f && age <= 64f) {
+                lead = rate * Math.min(age, 10f);
                 if (lead > LEAD_CAP) lead = LEAD_CAP;
                 else if (lead < -LEAD_CAP) lead = -LEAD_CAP;
             }
@@ -164,10 +159,10 @@ final class ScrollFollow {
         /** True while this block, or the page it belongs to, is still sliding. */
         boolean animating(long now) {
             if (!has) return false;
-            float sinceSample = (now - sampleAt) / (float) MS;
-            float rate = sinceSample <= RATE_MS && velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            float leadAge = velocity != 0f && sinceSample <= RATE_MS ? sinceSample : (now - sharedAt) / (float) MS;
-            return rate != 0f && leadAge >= 0f && leadAge < RATE_MS;
+            float age = (now - sampleAt) / (float) MS;
+            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
+            return rate != 0f && age >= 0f && age < 64f
+                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 64f;
         }
 
         private void accept(int measured, long measuredAt, long now) {
@@ -176,15 +171,15 @@ final class ScrollFollow {
                     : Math.max(8f, (now - drawnAt) / (float) MS);
             float distance = measured - sample;
             if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
-                // Keep following the page after the reposition, or this block drops out of the slide.
-                snap(measured, now, now, true);
+                snap(measured, measuredAt, now, false);
                 return;
             }
             if (gap < 2f) return;
             if (Math.abs(distance) < 1f) {
-                // This block's own speed is done. The shared page rate still carries it.
+                // Measured again and it did not move. Do not keep an extra lead
+                // on this frame. The page rate stays for every other block.
                 velocity = 0f;
-                sampleAt = now;
+                sampleAt = measuredAt;
                 return;
             }
             // A few pixels the other way is wobble. Same-direction drift accumulates
@@ -197,15 +192,15 @@ final class ScrollFollow {
             if (velocity != 0f && Math.signum(v) != Math.signum(velocity)) velocity = v * 0.45f;
             else velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.45f + v * 0.55f;
             sample = measured;
-            sampleAt = now;
+            sampleAt = measuredAt;
             followPage = true;
             sharedVelocity = velocity;
-            sharedAt = now;
+            sharedAt = measuredAt;
         }
 
         private static float shared(long now) {
             if (sharedAt == Long.MIN_VALUE || now < sharedAt) return 0f;
-            if ((now - sharedAt) / (float) MS >= RATE_MS) return 0f;
+            if ((now - sharedAt) / (float) MS > 56f) return 0f;
             return sharedVelocity;
         }
 
