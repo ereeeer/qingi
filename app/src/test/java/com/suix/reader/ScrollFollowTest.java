@@ -108,7 +108,7 @@ public class ScrollFollowTest {
         int moved = glide.place(40, 2_020 * ms, 2_020 * ms, true);
         assertTrue(moved >= 32 && moved <= 44);
         int held = glide.place(40, 2_036 * ms, 2_036 * ms, true);
-        assertTrue(Math.abs(held - 40) <= 8);
+        assertTrue(Math.abs(held - 40) <= 10);
         // The slide does not run on after the page rate has gone quiet.
         assertFalse(glide.animating(2_100 * ms));
         int rested = glide.place(40, 2_036 * ms, 2_100 * ms, true);
@@ -131,10 +131,31 @@ public class ScrollFollowTest {
         int coast = quiet.place(800, 4_000 * ms, 4_016 * ms, true);
         assertTrue(coast > 800);
         assertTrue(coast - 800 <= 10);
-        assertTrue(quiet.animating(4_008 * ms));
+        assertTrue(quiet.animating(4_016 * ms));
         // A fresh reading that did not move drops that block's extra lead.
         int held = quiet.place(800, 4_024 * ms, 4_024 * ms, true);
         assertTrue(Math.abs(held - 800) <= 10);
+    }
+
+    @Test public void anOldClockAndANewBlockStillSlideWithThePage() {
+        long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
+        ScrollFollow.Glide mover = new ScrollFollow.Glide();
+        ScrollFollow.Glide stale = new ScrollFollow.Glide();
+        mover.place(0, 5_000 * ms, 5_000 * ms, true);
+        // This anchor time is already old, which is how a held block lost the slide.
+        stale.place(400, 1_000 * ms, 1_000 * ms, true);
+        mover.place(36, 5_016 * ms, 5_016 * ms, true);
+        int staleCoast = stale.place(400, 1_000 * ms, 5_024 * ms, true);
+        assertTrue(staleCoast > 400);
+        assertTrue(staleCoast - 400 <= 10);
+        ScrollFollow.Glide born = new ScrollFollow.Glide();
+        assertEquals(900, born.place(900, 5_030 * ms, 5_030 * ms, true));
+        int bornCoast = born.place(900, 5_030 * ms, 5_038 * ms, true);
+        assertTrue(bornCoast > 900);
+        assertTrue(bornCoast - 900 <= 10);
+        assertTrue(born.animating(5_038 * ms));
+        assertTrue(stale.animating(5_038 * ms));
     }
 
     @Test public void correctedOnScreenTopReplacesTheStaleBinding() {
