@@ -30,8 +30,6 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-provider: basic
 
       - name: Assemble arm64 debug APK
         run: ./gradlew assembleDebug -PphoneApk --stacktrace
