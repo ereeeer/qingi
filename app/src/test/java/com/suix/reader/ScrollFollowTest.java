@@ -67,28 +67,50 @@ public class ScrollFollowTest {
         long ms = 1_000_000L;
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
         assertEquals(0, glide.place(0, 1_000 * ms, 1_000 * ms, true));
-        // 28px in 14ms is 2px per millisecond. The sample frame lands on the text.
-        assertEquals(28, glide.place(28, 1_014 * ms, 1_014 * ms, true));
+        // 28px in 14ms is the page's own step. Follow it, do not sit still.
+        int stepped = glide.place(28, 1_014 * ms, 1_014 * ms, true);
+        assertTrue(stepped >= 20 && stepped <= 32);
         assertTrue(glide.animating(1_014 * ms));
-        // Eight milliseconds later the page would have moved about 16px. Follow it.
         int coast = glide.place(28, 1_014 * ms, 1_022 * ms, true);
-        assertTrue(coast > 28);
-        assertTrue(coast - 28 >= 10 && coast - 28 <= 22);
-        // The next real sample is where the text is. Do not skate past it.
-        assertEquals(60, glide.place(60, 1_030 * ms, 1_030 * ms, true));
+        assertTrue(coast > stepped);
+        assertTrue(coast - 28 <= 20);
+        int landed = glide.place(60, 1_030 * ms, 1_030 * ms, true);
+        assertTrue(Math.abs(landed - 60) <= 8);
+    }
+
+    @Test public void smallSampleTwitchesDoNotHopTheOverlay() {
+        long ms = 1_000_000L;
+        ScrollFollow.Glide glide = new ScrollFollow.Glide();
+        // 2.41 log: one block hopped +3, -5, +6, +2, -5, +4, -3 around a steady line.
+        int[] samples = {1928, 1931, 1926, 1932, 1934, 1929, 1933, 1930, 1930};
+        int y = glide.place(samples[0], 3_000 * ms, 3_000 * ms, true);
+        int min = y, max = y;
+        int previous = y;
+        for (int i = 1; i < samples.length; i++) {
+            y = glide.place(samples[i], (3_000 + i * 14L) * ms, (3_000 + i * 14L) * ms, true);
+            if (y < min) min = y;
+            if (y > max) max = y;
+            // A reversal of the drawn position is the chatter the owner saw.
+            if (i > 1) assertTrue(Math.abs(y - previous) <= 2);
+            previous = y;
+        }
+        assertTrue(max - min <= 2);
+        assertEquals(1928, y);
     }
 
     @Test public void glideStopsWhenThePageStopsAndDoesNotFlingAFarJump() {
         long ms = 1_000_000L;
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
         glide.place(0, 2_000 * ms, 2_000 * ms, true);
-        assertEquals(40, glide.place(40, 2_020 * ms, 2_020 * ms, true));
-        assertEquals(40, glide.place(40, 2_036 * ms, 2_036 * ms, true));
-        assertEquals(40, glide.place(40, 2_036 * ms, 2_044 * ms, true));
+        int moved = glide.place(40, 2_020 * ms, 2_020 * ms, true);
+        assertTrue(moved >= 32 && moved <= 44);
+        int held = glide.place(40, 2_036 * ms, 2_036 * ms, true);
+        assertTrue(Math.abs(held - 40) <= 8);
+        assertEquals(held, glide.place(40, 2_036 * ms, 2_044 * ms, true));
         assertFalse(glide.animating(2_044 * ms));
         assertEquals(212, glide.place(212, 2_100 * ms, 2_100 * ms, true));
         assertEquals(417, glide.place(417, 2_114 * ms, 2_114 * ms, true));
-        assertEquals(417, glide.place(417, 2_114 * ms, 2_122 * ms, true));
+        assertTrue(Math.abs(glide.place(417, 2_114 * ms, 2_122 * ms, true) - 417) <= 2);
     }
 
     @Test public void correctedOnScreenTopReplacesTheStaleBinding() {

@@ -100,13 +100,14 @@ final class ScrollFollow {
     }
 
     /**
-     * Soft slide at the page's own rate. A new measurement is where the text is,
-     * so the block lands there. Until the next measurement, it keeps moving by
-     * the same pixels per millisecond the text just moved — not faster, and not
-     * frozen in place.
+     * Continuous slide at the page rate. A step the size of the text is followed.
+     * A few pixels of accessibility noise is not: landing on every sample is what
+     * made the block hop up and down.
      */
     static final class Glide {
         private static final long MS = 1_000_000L;
+        /** Sign-flips of about this size showed up as fast little jumps on device. */
+        private static final float NOISE = 8f;
         private boolean has;
         private float shown, sample, velocity;
         private long sampleAt = Long.MIN_VALUE, drawnAt;
@@ -116,46 +117,63 @@ final class ScrollFollow {
                 snap(measured, measuredAt > 0 ? measuredAt : now, now);
                 return measured;
             }
-            if (measuredAt > sampleAt) {
-                float gap = (measuredAt - sampleAt) / (float) MS;
-                float distance = measured - sample;
-                if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f || gap < 2f) {
-                    snap(measured, measuredAt, now);
-                    return measured;
-                }
-                if (Math.abs(distance) < 1f) velocity = 0f;
-                else {
-                    float v = distance / gap;
-                    velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.4f + v * 0.6f;
-                }
-                sample = shown = measured;
-                sampleAt = drawnAt = measuredAt;
-                return measured;
-            }
-            float age = (now - sampleAt) / (float) MS;
+            if (measuredAt > sampleAt) accept(measured, measuredAt);
             float frame = (now - drawnAt) / (float) MS;
             if (frame < 1f) frame = 1f;
             else if (frame > 32f) frame = 32f;
-            if (age < 0f || age > 40f || velocity == 0f) {
-                drawnAt = now;
-                return Math.round(shown);
+            float age = (now - sampleAt) / (float) MS;
+            if (age > 48f) velocity = 0f;
+            float lead = 0f;
+            if (velocity != 0f && age >= 0f && age <= 48f) {
+                lead = velocity * Math.min(age, 12f);
+                if (lead > 16f) lead = 16f;
+                else if (lead < -16f) lead = -16f;
             }
-            float travel = velocity * frame;
-            float already = shown - sample;
-            float horizon = velocity * 32f;
-            if (Math.abs(already + travel) > Math.abs(horizon)) {
-                travel = horizon - already;
+            float error = sample + lead - shown;
+            float page = Math.abs(velocity) * frame;
+            float step = 0f;
+            if (Math.abs(error) > 0.5f && (page >= 0.4f || Math.abs(error) > NOISE)) {
+                float limit = page >= 0.4f ? page : 3f;
+                step = Math.copySign(Math.min(Math.abs(error), limit), error);
             }
-            shown += travel;
+            shown += step;
             drawnAt = now;
             return Math.round(shown);
         }
 
-        /** True while the block still has the page's rate to follow. */
+        /** True while the block is still sliding with the page. */
         boolean animating(long now) {
-            if (!has || velocity == 0f) return false;
+            if (!has) return false;
             float age = (now - sampleAt) / (float) MS;
-            return age >= 0f && age < 40f;
+            return velocity != 0f && age >= 0f && age < 48f
+                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 48f;
+        }
+
+        private void accept(int measured, long measuredAt) {
+            float gap = (measuredAt - sampleAt) / (float) MS;
+            float distance = measured - sample;
+            if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
+                snap(measured, measuredAt, measuredAt);
+                return;
+            }
+            if (gap < 2f) return;
+            if (Math.abs(distance) < 1f) {
+                velocity = 0f;
+                sampleAt = measuredAt;
+                return;
+            }
+            // A few pixels either way is the accessibility wobble, not the page.
+            // Keep the clock fresh so a pause cannot turn the next wobble into a jump.
+            if (Math.abs(distance) <= NOISE) {
+                if (velocity != 0f && Math.signum(distance) != Math.signum(velocity)) velocity = 0f;
+                sampleAt = measuredAt;
+                return;
+            }
+            float v = distance / gap;
+            if (velocity != 0f && Math.signum(v) != Math.signum(velocity)) velocity = v * 0.45f;
+            else velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.45f + v * 0.55f;
+            sample = measured;
+            sampleAt = measuredAt;
         }
 
         private void snap(float y, long at, long now) {
