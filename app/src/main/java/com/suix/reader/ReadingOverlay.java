@@ -915,12 +915,12 @@ final class ReadingOverlay extends View {
                 Math.min(box.left, columnLeft), box.top,
                 Math.max(box.right, columnRight), box.bottom,
                 Math.max(2, Math.round(2 * density)));
+        // The translation can be taller than a short node. Cover that ink too,
+        // up to the next paragraph, so the last English lines are not left showing.
+        int coverBottom = Math.max(box.bottom, patch.plan.bottom);
+        if (coverBottom > sourceMask.bottom) sourceMask.bottom = coverBottom;
         int obstacle = obstacleTop(sourceMask.left, sourceMask.top, sourceMask.right, sourceMask.bottom);
-        if (obstacle < sourceMask.bottom) {
-            int pitch = Math.max(1, Math.round(region.lineHeight));
-            sourceMask.bottom = Math.max(sourceMask.top,
-                    ReadingFrame.fullLineBottom(sourceMask.top, pitch, obstacle));
-        }
+        if (obstacle < sourceMask.bottom) sourceMask.bottom = Math.max(sourceMask.top, obstacle);
         if (!box.equals(sourceMask)) {
             for (Rect neighbor : surroundingText) {
                 if (!Rect.intersects(neighbor, box) && Rect.intersects(neighbor, sourceMask)) {
@@ -969,24 +969,11 @@ final class ReadingOverlay extends View {
         // Layout height includes font descender and line spacing. Select by actual ink and
         // stable native paragraph height, not by how much happens to be on screen.
         int availableInk = Math.max(0, box.bottom - OriginalColumn.translationTop(box.top, topInset, region.lineHeight, 0));
-        int gapBudget = 0;
-        int pitch = Math.round(region.lineHeight);
-        // The gap must be bounded by real viewport/obstructions. If geometry
-        // changes at a scroll edge, reuse the same presentation instead of reflowing.
-        if (fitted.original == null && !region.fromImage && !freeze && !moving) {
-            int shortage = inkHeight(fitted, fitted.layout) - availableInk;
-            if (shortage > 0 && shortage <= pitch / 2 && box.top >= visibleTop) {
-                int limit = visibleBottom;
-                for (Rect neighbor : surroundingText) limit = overflowBottom(textBox, neighbor, limit);
-                for (Patch other : onScreen) limit = overflowBottom(textBox, other.region.bounds, limit);
-                for (Rect neighbor : protectedAreas) limit = overflowBottom(textBox, neighbor, limit);
-                for (Rect neighbor : otherWindows) limit = overflowBottom(textBox, neighbor, limit);
-                gapBudget = ReadingFrame.borrowForFullText(pitch, shortage, limit - box.bottom);
-            }
-        }
-        int variant = freeze ? state.paintedVariant : fitted.original == null
-                ? ReadingFrame.layoutVariant(availableInk + gapBudget, inkHeight(fitted, fitted.layout),
-                        inkHeight(fitted, fitted.small), inkHeight(fitted, fitted.tiny), inkHeight(fitted, fitted.excerpt))
+        // A one-line excerpt ("…") leaves the rest of the English showing.
+        // Use the full translation and clip it on line boundaries instead.
+        int variant = freeze && state.paintedVariant != 3 ? state.paintedVariant : fitted.original == null
+                ? ReadingFrame.layoutVariant(availableInk, inkHeight(fitted, fitted.layout),
+                        inkHeight(fitted, fitted.small), inkHeight(fitted, fitted.tiny), 0)
                 : 0;
         presentedLayout = switch (variant) {
             case 1 -> fitted.small;
@@ -1002,19 +989,16 @@ final class ReadingOverlay extends View {
                 region.lineHeight, fitted.inkFor(presentedLayout));
         int prefix = fitted.original == null ? 0 : fitted.original.getHeight() + fitted.gap;
         int inkEnd = naturalTop + prefix + fitted.lastInkFor(presentedLayout);
-        int fullEnd = naturalTop + fitted.height();
-        // Only look beyond the original paragraph if the selected variant still needs room.
-        // Never steal space from the next paragraph or expand a cropped viewport.
-        if ((fitted.original == null ? inkEnd : fullEnd) > box.bottom) {
-            bottom = Math.max(box.bottom, visibleBottom);
-            for (Rect neighbor : surroundingText) bottom = overflowBottom(textBox, neighbor, bottom);
-            for (Patch other : onScreen) bottom = overflowBottom(textBox, other.region.bounds, bottom);
-            for (Rect neighbor : protectedAreas) bottom = overflowBottom(textBox, neighbor, bottom);
-            for (Rect neighbor : otherWindows) bottom = overflowBottom(textBox, neighbor, bottom);
-            if (fitted.original == null && variant == 0 && !region.fromImage) {
-                int measured = ReadingFrame.borrowForFullText(pitch, inkEnd - box.bottom, bottom - box.bottom);
-                bottom = box.bottom + measured;
-            }
+        // The node box is often shorter than the paragraph on screen. Extend the
+        // mask and the text down through that gap, and stop at the next block.
+        if (fitted.original == null && !region.fromImage && inkEnd > box.bottom) {
+            int limit = visibleBottom;
+            for (Rect neighbor : surroundingText) limit = overflowBottom(textBox, neighbor, limit);
+            for (Patch other : onScreen) limit = overflowBottom(textBox, other.region.bounds, limit);
+            for (Rect neighbor : protectedAreas) limit = overflowBottom(textBox, neighbor, limit);
+            for (Rect neighbor : otherWindows) limit = overflowBottom(textBox, neighbor, limit);
+            int seam = Math.max(160, Math.round(region.lineHeight * 3));
+            bottom = ReadingFrame.extendedBottom(box.bottom, inkEnd, limit, seam);
         }
 
         int origin = ReadingFrame.translationOrigin(naturalTop + prefix, presentedLayout.getHeight(), box.top,

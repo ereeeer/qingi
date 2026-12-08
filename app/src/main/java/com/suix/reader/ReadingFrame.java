@@ -65,8 +65,21 @@ final class ReadingFrame {
     /** Bottom of the last whole line that fits. A cut line is omitted instead of drawing a broken glyph. */
     /** Don't paint a translation that is still a paragraph away from the source. */
     static boolean closeEnoughToPaint(int drawnTop, int measuredTop, int lineHeight) {
-        int limit = Math.max(36, lineHeight > 0 ? lineHeight : 36);
+        int line = lineHeight > 0 ? lineHeight : 36;
+        int limit = Math.max(72, line * 3);
         return Math.abs((long) drawnTop - measuredTop) <= limit;
+    }
+
+    /**
+     * Bottom of the mask under a short source box. Follow the translation when it
+     * needs more room, and close a short seam above the next paragraph so the
+     * last English lines are not left in the gap. A far neighbor is not a seam.
+     */
+    static int extendedBottom(int boxBottom, int inkBottom, int neighborTop, int maxGap) {
+        if (neighborTop <= boxBottom) return boxBottom;
+        int wanted = Math.max(boxBottom, inkBottom);
+        if (neighborTop - boxBottom <= maxGap) return neighborTop;
+        return Math.min(wanted, neighborTop);
     }
 
     static int fullLineBottom(int firstTop, int pitch, int limit) {

@@ -29,6 +29,14 @@ public class ReadingFrameTest {
         assertTrue(ReadingFrame.closeEnoughToPaint(400, 430, 0));
     }
 
+    @Test public void aShortNodeCanCoverDownToTheNextParagraph() {
+        assertEquals(400, ReadingFrame.extendedBottom(400, 360, 900, 180));
+        assertEquals(640, ReadingFrame.extendedBottom(400, 640, 900, 180));
+        assertEquals(700, ReadingFrame.extendedBottom(400, 880, 700, 180));
+        assertEquals(400, ReadingFrame.extendedBottom(400, 880, 400, 180));
+        assertEquals(520, ReadingFrame.extendedBottom(400, 480, 520, 180));
+    }
+
     @Test public void aCutLineIsDroppedInsteadOfPaintingHalfAGlyph() {
         assertEquals(180, ReadingFrame.fullLineBottom(100, 40, 199));
         assertEquals(180, ReadingFrame.fullLineBottom(100, 40, 200));

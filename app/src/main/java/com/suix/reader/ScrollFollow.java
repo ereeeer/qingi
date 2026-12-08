@@ -100,32 +100,70 @@ final class ScrollFollow {
     }
 
     /**
-     * Stick to a trusted source position. Do not invent a faster slide.
-     * A new measurement is drawn where the text is. Until the next one arrives,
-     * the overlay stays put instead of coasting ahead of the page.
+     * Soft slide at the page's own rate. A new measurement is where the text is,
+     * so the block lands there. Until the next measurement, it keeps moving by
+     * the same pixels per millisecond the text just moved — not faster, and not
+     * frozen in place.
      */
     static final class Glide {
+        private static final long MS = 1_000_000L;
         private boolean has;
-        private int shown;
-        private long sampleAt = Long.MIN_VALUE;
+        private float shown, sample, velocity;
+        private long sampleAt = Long.MIN_VALUE, drawnAt;
 
         int place(int measured, long measuredAt, long now, boolean moving) {
-            if (!moving || !has || measuredAt <= 0 || measuredAt > sampleAt) {
-                lock(measured, measuredAt > 0 ? measuredAt : now);
+            if (!moving || !has || measuredAt <= 0) {
+                snap(measured, measuredAt > 0 ? measuredAt : now, now);
                 return measured;
             }
-            // Same source sample on a later frame. Stay with the text.
-            // Do not coast or catch up on a speed of our own.
-            return shown;
+            if (measuredAt > sampleAt) {
+                float gap = (measuredAt - sampleAt) / (float) MS;
+                float distance = measured - sample;
+                if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f || gap < 2f) {
+                    snap(measured, measuredAt, now);
+                    return measured;
+                }
+                if (Math.abs(distance) < 1f) velocity = 0f;
+                else {
+                    float v = distance / gap;
+                    velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.4f + v * 0.6f;
+                }
+                sample = shown = measured;
+                sampleAt = drawnAt = measuredAt;
+                return measured;
+            }
+            float age = (now - sampleAt) / (float) MS;
+            float frame = (now - drawnAt) / (float) MS;
+            if (frame < 1f) frame = 1f;
+            else if (frame > 32f) frame = 32f;
+            if (age < 0f || age > 40f || velocity == 0f) {
+                drawnAt = now;
+                return Math.round(shown);
+            }
+            float travel = velocity * frame;
+            float already = shown - sample;
+            float horizon = velocity * 32f;
+            if (Math.abs(already + travel) > Math.abs(horizon)) {
+                travel = horizon - already;
+            }
+            shown += travel;
+            drawnAt = now;
+            return Math.round(shown);
         }
 
-        /** No independent animation. The page's own samples are the motion. */
-        boolean animating(long now) { return false; }
+        /** True while the block still has the page's rate to follow. */
+        boolean animating(long now) {
+            if (!has || velocity == 0f) return false;
+            float age = (now - sampleAt) / (float) MS;
+            return age >= 0f && age < 40f;
+        }
 
-        private void lock(int y, long at) {
+        private void snap(float y, long at, long now) {
             has = true;
-            shown = y;
+            shown = sample = y;
+            velocity = 0f;
             sampleAt = at;
+            drawnAt = now;
         }
     }
 }

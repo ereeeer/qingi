@@ -63,17 +63,32 @@ public class ScrollFollowTest {
         assertEquals(11, ScrollFollow.containerDx(100f, 111f));
     }
 
-    @Test public void trustedSourceIsDrawnWhereItIsNotOnAFasterSlide() {
+    @Test public void glideKeepsThePageRateBetweenSamples() {
         long ms = 1_000_000L;
         ScrollFollow.Glide glide = new ScrollFollow.Glide();
-        assertEquals(0, glide.place(0, 2_000 * ms, 2_000 * ms, true));
-        assertEquals(12, glide.place(12, 2_008 * ms, 2_008 * ms, true));
-        assertEquals(24, glide.place(24, 2_016 * ms, 2_016 * ms, true));
-        // No new sample: stay with the last text position. Do not skate ahead.
-        assertEquals(24, glide.place(24, 2_016 * ms, 2_024 * ms, true));
-        assertFalse(glide.animating(2_024 * ms));
-        // A fresh node, even far away, is where the text is now. Lock to it.
-        assertEquals(417, glide.place(417, 2_030 * ms, 2_030 * ms, true));
+        assertEquals(0, glide.place(0, 1_000 * ms, 1_000 * ms, true));
+        // 28px in 14ms is 2px per millisecond. The sample frame lands on the text.
+        assertEquals(28, glide.place(28, 1_014 * ms, 1_014 * ms, true));
+        assertTrue(glide.animating(1_014 * ms));
+        // Eight milliseconds later the page would have moved about 16px. Follow it.
+        int coast = glide.place(28, 1_014 * ms, 1_022 * ms, true);
+        assertTrue(coast > 28);
+        assertTrue(coast - 28 >= 10 && coast - 28 <= 22);
+        // The next real sample is where the text is. Do not skate past it.
+        assertEquals(60, glide.place(60, 1_030 * ms, 1_030 * ms, true));
+    }
+
+    @Test public void glideStopsWhenThePageStopsAndDoesNotFlingAFarJump() {
+        long ms = 1_000_000L;
+        ScrollFollow.Glide glide = new ScrollFollow.Glide();
+        glide.place(0, 2_000 * ms, 2_000 * ms, true);
+        assertEquals(40, glide.place(40, 2_020 * ms, 2_020 * ms, true));
+        assertEquals(40, glide.place(40, 2_036 * ms, 2_036 * ms, true));
+        assertEquals(40, glide.place(40, 2_036 * ms, 2_044 * ms, true));
+        assertFalse(glide.animating(2_044 * ms));
+        assertEquals(212, glide.place(212, 2_100 * ms, 2_100 * ms, true));
+        assertEquals(417, glide.place(417, 2_114 * ms, 2_114 * ms, true));
+        assertEquals(417, glide.place(417, 2_114 * ms, 2_122 * ms, true));
     }
 
     @Test public void correctedOnScreenTopReplacesTheStaleBinding() {
