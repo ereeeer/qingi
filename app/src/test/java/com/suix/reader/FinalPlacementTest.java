@@ -49,10 +49,16 @@ public class FinalPlacementTest {
         assertEquals(0, FinalPlacement.correction(100, 140, ms(100), ms(98)));
     }
 
-    @Test public void ocrWaitsFor150msAndOnlyRunsWithoutReadableNativeText() {
-        assertFalse(FinalPlacement.ocrAllowed(false, 100, 249));
-        assertTrue(FinalPlacement.ocrAllowed(false, 100, 250));
-        assertFalse(FinalPlacement.ocrAllowed(true, 100, 500));
-        assertTrue(FinalPlacement.ocrAllowed(false, 0, 500));
+    @Test public void ocrWaitsFor150msAfterMotion() {
+        assertFalse(FinalPlacement.ocrDue(100, 249, 0, true, true, false));
+        assertTrue(FinalPlacement.ocrDue(100, 250, 0, true, true, false));
+    }
+
+    @Test public void ocrRunsAlongsideNativeTextWhenThePageChanges() {
+        assertTrue(FinalPlacement.ocrDue(0, 500, 0, false, true, false));
+        assertTrue(FinalPlacement.ocrDue(0, 500, 100, true, true, false));
+        assertFalse(FinalPlacement.ocrDue(0, 2050, 100, false, true, false));
+        assertTrue(FinalPlacement.ocrDue(0, 2050, 100, false, true, true));
+        assertTrue(FinalPlacement.ocrDue(0, 2050, 100, false, false, false));
     }
 }

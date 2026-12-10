@@ -172,6 +172,7 @@ public final class ReadingService extends AccessibilityService
     private int scene;
     private int secureWindow = -1;
     private int verifiedWindow = -1;
+    private boolean sensitiveContent;
     private long lastOcr, lastOcrRetry, lastOcrApplied;
     private final Map<String, Long> imageFingerprints = new HashMap<>();
     private volatile long lastMotion;
@@ -647,7 +648,8 @@ public final class ReadingService extends AccessibilityService
             webWindow = nowWeb;
             recordWindow(DiagnosticsRecorder.Window.WINDOW_WEB_CLASSIFIED);
         }
-        if (results.sensitive) {
+        sensitiveContent = results.sensitive;
+        if (sensitiveContent) {
             recordWindow(DiagnosticsRecorder.Window.PROTECTED_WINDOW_SKIPPED);
             translator.stopOnline();
             clearContent();
@@ -661,10 +663,8 @@ public final class ReadingService extends AccessibilityService
         if (overlay != null) overlay.scanStats(results.inspected, results.interactive);
         mergeScan(results, scanStarted, moving);
         updateAreaRects();
-        if (!visible.isEmpty() || !accessibleTextAreas.isEmpty()) {
-            imageText = Collections.emptyList();
-            imageFingerprints.clear();
-        } else imageText = removeAccessibleText(imageText);
+        imageText = filterImageText(imageText);
+        if (imageText.isEmpty()) imageFingerprints.clear();
         prepareOverlay();
         if (overlay != null) overlay.scanStats(results.inspected, results.interactive);
         submitAndRender();
@@ -1675,12 +1675,13 @@ public final class ReadingService extends AccessibilityService
         }
     }
 
-    private List<TextRegion> removeAccessibleText(List<TextRegion> images) {
+    private List<TextRegion> filterImageText(List<TextRegion> images) {
         List<TextRegion> filtered = filterRegions(images, protectedAreas);
-        if (filtered.isEmpty() || accessibleTextAreas.isEmpty()) return filtered;
+        if (filtered.isEmpty()) return filtered;
         List<TextRegion> separate = new ArrayList<>(filtered.size());
         for (TextRegion region : filtered) {
-            if (!ImageReading.overlaps(region.bounds, accessibleTextAreas)) separate.add(region);
+            if (!ImageReading.overlaps(region.bounds, accessibleTextAreas)
+                    && !ImageReading.overlaps(region.bounds, blockingWindows)) separate.add(region);
         }
         return separate;
     }
@@ -2347,7 +2348,7 @@ public final class ReadingService extends AccessibilityService
 
     @android.annotation.TargetApi(34)
     private void capture(int id, String from, String to, boolean movingVisual) {
-        if (shareReferenceInFlight || !movingVisual
+        if (sensitiveContent || shareReferenceInFlight || !movingVisual
                 && ScrollMath.moving(Math.max(lastMotion, visualMotionAt), SystemClock.uptimeMillis())) return;
         long snapshotStarted = System.nanoTime();
         lastCapture = SystemClock.uptimeMillis();
@@ -2583,12 +2584,13 @@ public final class ReadingService extends AccessibilityService
         }
         visible = nativeText;
         boolean imageChanged = checked.size() != imageSnapshot.size();
-        if (imageChanged) imageText = removeAccessibleText(checked);
+        if (imageChanged) imageText = filterImageText(checked);
         submitAndRender();
         long now = SystemClock.uptimeMillis();
         long motion = Math.max(lastMotion, visualMotionAt);
-        if (!SettingsStore.ocr(this) || !FinalPlacement.ocrAllowed(!visible.isEmpty() || !accessibleTextAreas.isEmpty(), motion, now)
-                || !refreshOcr && !imageChanged && now - lastOcr < 1950) {
+        boolean hasNativeText = !visible.isEmpty() || !accessibleTextAreas.isEmpty();
+        if (!SettingsStore.ocr(this) || !FinalPlacement.ocrDue(motion, now, lastOcr,
+                refreshOcr || imageChanged, hasNativeText, !imageText.isEmpty())) {
             recordSnapshot(snapshotStarted, pickUs, -1, false);
             bitmap.recycle();
             capturing = false;
@@ -2598,7 +2600,9 @@ public final class ReadingService extends AccessibilityService
         String ocrSource = "auto".equals(from) ? SettingsStore.source(this) : from;
         TextRecognizer recognizer = recognizers.computeIfAbsent(ocrSource, ImageReading::recognizer);
         long ocrStarted = System.nanoTime();
-        List<Rect> textAreas = accessibleTextAreas;
+        List<Rect> textAreas = new ArrayList<>(accessibleTextAreas);
+        textAreas.addAll(protectedAreas);
+        textAreas.addAll(blockingWindows);
         recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener(task -> {
             if (ocrStale(version, capturedMotion) || !task.isSuccessful()) {
                 recordSnapshot(snapshotStarted, pickUs, DiagnosticsRecorder.microsSince(ocrStarted),
@@ -2652,7 +2656,7 @@ public final class ReadingService extends AccessibilityService
     }
 
     private boolean ocrStale(int version, int capturedMotion) {
-        return destroyed || version != scene || capturedMotion != scrollSequence || !isActive()
+        return destroyed || sensitiveContent || version != scene || capturedMotion != scrollSequence || !isActive()
                 || ScrollMath.moving(Math.max(lastMotion, visualMotionAt), SystemClock.uptimeMillis());
     }
 
@@ -2690,7 +2694,7 @@ public final class ReadingService extends AccessibilityService
                     handler.post(() -> {
                         capturing = false;
                         long ocrUs = DiagnosticsRecorder.microsSince(ocrStarted);
-                        if (ocrStale(version, capturedMotion) || !visible.isEmpty() || !accessibleTextAreas.isEmpty()) {
+                        if (ocrStale(version, capturedMotion)) {
                             if (version == scene) visualDirty = true;
                             recordSnapshot(snapshotStarted, pickUs, ocrUs, true);
                             return;
@@ -2698,7 +2702,7 @@ public final class ReadingService extends AccessibilityService
                         translator.recordInputSkips(this, skips[0]);
                         imageFingerprints.clear();
                         imageFingerprints.putAll(fingerprints);
-                        imageText = removeAccessibleText(styled);
+                        imageText = filterImageText(styled);
                         lastOcrApplied = SystemClock.uptimeMillis();
                         submitAndRender();
                         recordSnapshot(snapshotStarted, pickUs, ocrUs, false);
@@ -2894,6 +2898,7 @@ public final class ReadingService extends AccessibilityService
         protectedAreas = Collections.emptyList();
         secureWindow = -1;
         verifiedWindow = -1;
+        sensitiveContent = false;
         lastOcr = lastOcrRetry = lastOcrApplied = 0;
         viewport = new Rect();
         visualDirty = true;

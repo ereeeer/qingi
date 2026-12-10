@@ -88,7 +88,11 @@ final class FinalPlacement {
         return (int) Math.round(delta * (1 - p * p * (3 - 2 * p)));
     }
 
-    static boolean ocrAllowed(boolean hasReadableText, long lastMotion, long now) {
-        return !hasReadableText && (lastMotion == 0 || now - lastMotion >= 150);
+    static boolean ocrDue(long lastMotion, long now, long lastOcr, boolean contentChanged,
+                          boolean hasNativeText, boolean hasImageText) {
+        if (lastMotion != 0 && now - lastMotion < 150) return false;
+        if (lastOcr == 0 || contentChanged) return true;
+        // On an unchanged native page, repeat OCR only if it previously found image text.
+        return (!hasNativeText || hasImageText) && now - lastOcr >= 1950;
     }
 }
