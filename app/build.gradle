@@ -14,8 +14,8 @@ android {
         applicationId 'com.suix.reader'
         minSdk 26
         targetSdk 35
-        versionCode 60
-        versionName '2.48-lite'
+        versionCode 63
+        versionName '2.51-lite'
         if (providers.gradleProperty("phoneApk").isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
         }
@@ -40,6 +40,7 @@ android {
 }
 
 dependencies {
+    implementation 'io.sentry:sentry-android:8.67.0'
     implementation 'org.opencv:opencv:4.12.0'
     implementation 'com.google.mlkit:translate:17.0.3'
     implementation 'com.google.mlkit:language-id:17.0.6'

@@ -168,11 +168,18 @@ public class ScrollFollowTest {
         // One outlier must not teleport the block.
         assertEquals(100, glide.place(360, 6_016 * ms, 6_016 * ms, true));
         assertEquals(100, glide.place(100, 6_016 * ms, 6_024 * ms, true));
-        // The same place again: move toward it, not the whole gap.
-        int stepped = glide.place(360, 6_040 * ms, 6_040 * ms, true);
-        assertTrue(stepped > 100);
-        assertTrue(stepped - 100 <= 28);
-        assertTrue(Math.abs(stepped - 360) > 28);
+        // The same far offset again must not walk or reverse.
+        assertEquals(100, glide.place(360, 6_040 * ms, 6_040 * ms, true));
+        assertEquals(100, glide.place(360, 6_056 * ms, 6_056 * ms, true));
+    }
+
+    @Test public void anEdgeHoldFollowsWhenTheSourceHasMovedOn() {
+        // Drawn at the bottom edge, source already up the page.
+        assertEquals(926, ScrollFollow.Bridge.releaseEdge(2330, 926, 80, 2337));
+        // A far reading that is not stuck on the edge stays held.
+        assertEquals(400, ScrollFollow.Bridge.releaseEdge(400, 900, 80, 2337));
+        // Still near the edge and the source is close: stay.
+        assertEquals(2330, ScrollFollow.Bridge.releaseEdge(2330, 2280, 80, 2337));
     }
 
     @Test public void anOldAnchorIsNotDraggedByALaterMeasuringFrame() {
@@ -195,6 +202,25 @@ public class ScrollFollowTest {
         assertEquals(430, latched.screenTop(new ScrollMath.Shift(0, 11)));
         assertSame(stale, ScrollMath.latch(stale, 102, 0, 900, 0, 2400, ScrollMath.Shift.ZERO));
         assertSame(stale, ScrollMath.latch(stale, 102, 450, 450 + 952, 0, 2400, ScrollMath.Shift.ZERO));
+    }
+
+    @Test public void aPublishedPageStepMovesABlockWhoseReadingStayedBehind() {
+        long ms = 1_000_000L;
+        ScrollFollow.Glide.resetShared();
+        ScrollFollow.Glide glide = new ScrollFollow.Glide();
+        assertEquals(500, glide.place(500, 7_000 * ms, 7_000 * ms, true));
+        ScrollFollow.Glide.publishPageStep(36, true, 7_016 * ms);
+        // The reading is still the old coordinate. The page step carries the block.
+        int carried = glide.place(500, 7_000 * ms, 7_016 * ms, true);
+        assertTrue(Math.abs(carried - 536) <= 2);
+        ScrollFollow.Glide.resetShared();
+    }
+
+    @Test public void agreeingBlocksSetThePageStepEvenWhenOneReadingIsFar() {
+        int[] deltas = {30, 32, 28, 400};
+        assertEquals(32, ScrollFollow.consensusDelta(deltas, 4));
+        int[] alone = {400};
+        assertEquals(ScrollFollow.NO_PAGE_STEP, ScrollFollow.consensusDelta(alone, 1));
     }
 
     @Test public void projectedParagraphMustNotCrossClipOrMoveACroppedParagraph() {

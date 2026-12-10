@@ -140,6 +140,12 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         LinearLayout masthead = row();
         masthead.setGravity(Gravity.CENTER_VERTICAL);
         TextView brand = label("轻译", 24, INK, true);
+        brand.setOnLongClickListener(view -> {
+            String message = "Sentry test error " + java.time.Instant.now();
+            io.sentry.Sentry.captureException(new Exception(message));
+            Toast.makeText(this, "已发送测试错误", Toast.LENGTH_SHORT).show();
+            return true;
+        });
         Mark appMark = new Mark(false);
         appMark.setBackground(shape(GREEN, 13, Color.TRANSPARENT));
         masthead.addView(appMark, new LinearLayout.LayoutParams(dp(43), dp(43)));

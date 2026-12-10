@@ -16,6 +16,31 @@ final class ScrollFollow {
     static boolean acceptContainerStep(int dx, int dy) {
         return Math.abs(dx) <= MAX_CONTAINER_STEP_PX && Math.abs(dy) <= MAX_CONTAINER_STEP_PX;
     }
+
+    static final int NO_PAGE_STEP = Integer.MIN_VALUE;
+
+    /**
+     * One displacement for the page. Blocks that moved by about the same amount
+     * agree, even when that amount is larger than one container step. A single
+     * block may contribute only a small step, so one bad coordinate cannot
+     * become the page.
+     */
+    static int consensusDelta(int[] deltas, int count) {
+        if (deltas == null || count <= 0) return NO_PAGE_STEP;
+        int[] copy = new int[count];
+        System.arraycopy(deltas, 0, copy, 0, count);
+        java.util.Arrays.sort(copy);
+        int median = copy[count / 2];
+        int agree = 0;
+        for (int i = 0; i < count; i++) {
+            if (Math.abs((long) copy[i] - median) <= 28) agree++;
+        }
+        if (count == 1) {
+            return Math.abs(median) <= MAX_CONTAINER_STEP_PX ? median : NO_PAGE_STEP;
+        }
+        if (agree >= 2 && agree * 2 >= count) return median;
+        return NO_PAGE_STEP;
+    }
     private static final long MS = 1_000_000L;
 
     // Ease only the full-tree scan when verified movement is already being drawn.
@@ -112,15 +137,51 @@ final class ScrollFollow {
         private static final float LEAD_CAP = 10f;
         private static float sharedVelocity;
         private static long sharedAt = Long.MIN_VALUE;
+        private static int framePageStep;
+        private static boolean framePageKnown;
+        private static long carriedDrawAt = Long.MIN_VALUE;
+
+        /** Page displacement chosen once for this draw, including a short coast. */
+        static void publishPageStep(int step, boolean known, long now) {
+            framePageStep = step;
+            framePageKnown = known;
+            if (known) {
+                carriedDrawAt = now;
+            }
+        }
+
+        static int publishedPageStep() {
+            return framePageKnown ? framePageStep : 0;
+        }
+
+        static boolean pageStepKnown() {
+            return framePageKnown;
+        }
+
+        static boolean coastFresh(long now) {
+            return sharedAt != Long.MIN_VALUE && now >= sharedAt && (now - sharedAt) / (float) MS <= 64f;
+        }
+
+        static int coastStep(long now, float frameMs) {
+            if (!coastFresh(now) || sharedVelocity == 0f) return 0;
+            return Math.round(sharedVelocity * frameMs);
+        }
+
+        static void rememberPageSpeed(int step, float frameMs, long now) {
+            if (frameMs < 1f) frameMs = 1f;
+            sharedVelocity = step / frameMs;
+            sharedAt = now;
+        }
 
         /** Tests start from a quiet page. Production calls replace the rate on the next real step. */
         static void resetShared() {
             sharedVelocity = 0f;
             sharedAt = Long.MIN_VALUE;
+            framePageStep = 0;
+            framePageKnown = false;
+            carriedDrawAt = Long.MIN_VALUE;
         }
 
-        /** A confirmed far reading may close by at most this much in one frame. */
-        private static final float HOLD_STEP = 28f;
         private boolean has, followPage = true;
         private float shown, sample, velocity;
         private int heldY;
@@ -132,17 +193,25 @@ final class ScrollFollow {
                 snap(measured, measuredAt > 0 ? measuredAt : now, now, moving && !has);
                 return measured;
             }
-            boolean newer = measuredAt > sampleAt;
-            boolean rewritten = measuredAt >= sampleAt && Math.round(sample) != measured;
-            if (newer || rewritten) accept(measured, measuredAt, now);
             float frame = (now - drawnAt) / (float) MS;
             if (frame < 1f) frame = 1f;
             else if (frame > 32f) frame = 32f;
+            // Carry the whole page with one step before judging this reading.
+            // A far coordinate is then compared with the place the page reached,
+            // and is ignored instead of freezing the block.
+            boolean carried = framePageKnown;
+            if (carried) {
+                shown += framePageStep;
+                sample += framePageStep;
+            }
+            boolean newer = measuredAt > sampleAt;
+            boolean rewritten = measuredAt >= sampleAt && Math.round(sample) != measured;
+            if (newer || rewritten) accept(measured, measuredAt, now, carried);
             float age = (now - sampleAt) / (float) MS;
             if (age > 64f) velocity = 0f;
             float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
             float lead = 0f;
-            if (rate != 0f && age > 0f && age <= 64f) {
+            if (!carried && rate != 0f && age > 0f && age <= 64f) {
                 lead = rate * Math.min(age, 10f);
                 if (lead > LEAD_CAP) lead = LEAD_CAP;
                 else if (lead < -LEAD_CAP) lead = -LEAD_CAP;
@@ -159,6 +228,14 @@ final class ScrollFollow {
             return Math.round(shown);
         }
 
+        /** Keep the slide's own position on the place the bridge finally drew. */
+        void syncShown(int y) {
+            if (!has) return;
+            float dy = y - shown;
+            shown = y;
+            sample += dy;
+        }
+
         /** True while this block, or the page it belongs to, is still sliding. */
         boolean animating(long now) {
             if (!has) return false;
@@ -168,30 +245,21 @@ final class ScrollFollow {
                     || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 64f;
         }
 
-        private void accept(int measured, long measuredAt, long now) {
+        private void accept(int measured, long measuredAt, long now, boolean carried) {
             float gap = measuredAt > sampleAt
                     ? (measuredAt - sampleAt) / (float) MS
                     : Math.max(8f, (now - drawnAt) / (float) MS);
             float distance = measured - sample;
-            if (Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
-                // A far or late reading is not the page. Pinning to it in one frame
-                // is the 200px snap. Hold until a second sample agrees, then take
-                // only a short step. Do not publish that step as the page speed.
-                boolean confirmed = heldAt > 0 && measuredAt > heldAt
-                        && (measuredAt - heldAt) / (float) MS <= 80f
-                        && Math.abs(measured - heldY) <= 44f;
-                if (!confirmed) {
-                    heldY = measured;
-                    heldAt = measuredAt;
-                    return;
-                }
-                float room = measured - shown;
-                float step = Math.copySign(Math.min(Math.abs(room), HOLD_STEP), room);
-                shown += step;
-                sample = shown;
-                sampleAt = measuredAt;
-                velocity = 0f;
-                heldAt = 0;
+            // sample already includes this frame's page step. A reading that
+            // stayed behind, opposite that step, is the old coordinate.
+            boolean againstPage = carried && Math.abs(framePageStep) > NOISE
+                    && distance * framePageStep < 0f && Math.abs(distance) > NOISE;
+            if (againstPage || Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
+                // A far or late reading is not this block's position. Ignore the
+                // coordinate. The page step already moved shown and sample, so
+                // the block keeps sliding with the page instead of freezing.
+                heldY = measured;
+                heldAt = measuredAt;
                 return;
             }
             if (gap < 2f) return;
@@ -263,6 +331,19 @@ final class ScrollFollow {
             int gap = Math.max(0, lastLower - lastUpper);
             if (lower < upper) lower = upper + gap;
             return new int[] { upper, lower };
+        }
+
+        /**
+         * A hold that sits on the screen edge while the source has moved on is
+         * not a stable end. Follow the source. A far reading that is not on the
+         * edge stays held, so one bad sample still does not teleport the block.
+         */
+        static int releaseEdge(int held, int source, int edgeTop, int edgeBottom) {
+            if (edgeBottom <= edgeTop) return held;
+            // A block cut by the composer sits a line or two above the clip, not on the pixel.
+            boolean atEdge = held <= edgeTop + 80 || held >= edgeBottom - 80;
+            if (atEdge && Math.abs(source - held) > MAX_CONTAINER_STEP_PX) return source;
+            return held;
         }
 
         static int middle(int upper, int lower, int lastUpper, int lastLower, int lastMiddle) {

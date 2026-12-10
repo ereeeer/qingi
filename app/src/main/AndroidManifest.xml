@@ -10,6 +10,16 @@
         android:usesCleartextTraffic="false"
         android:icon="@drawable/ic_app"
         android:theme="@style/AppTheme">
+        <meta-data android:name="io.sentry.dsn" android:value="https://ae94e85e42ceb46d26523a74197f5e5a@o4512569115672576.ingest.de.sentry.io/4512569139724368" />
+        <meta-data android:name="io.sentry.data-collection.user-info" android:value="false" />
+        <meta-data android:name="io.sentry.send-default-pii" android:value="false" />
+        <meta-data android:name="io.sentry.attach-screenshot" android:value="false" />
+        <meta-data android:name="io.sentry.attach-view-hierarchy" android:value="false" />
+        <meta-data android:name="io.sentry.traces.sample-rate" android:value="0" />
+        <meta-data android:name="io.sentry.traces.user-interaction.enable" android:value="false" />
+        <meta-data android:name="io.sentry.session-replay.session-sample-rate" android:value="0" />
+        <meta-data android:name="io.sentry.session-replay.on-error-sample-rate" android:value="0" />
+        <meta-data android:name="io.sentry.logs.enabled" android:value="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
