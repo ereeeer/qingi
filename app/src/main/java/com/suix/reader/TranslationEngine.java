@@ -98,6 +98,9 @@ final class TranslationEngine {
     private String credentialVersion = "";
     private volatile String azureRegion = "";
     private volatile long azureRetryAt;
+    private volatile BaiduTranslation.Credentials baidu = new BaiduTranslation.Credentials("", "");
+    private String baiduCredentialVersion = "";
+    private volatile long baiduRetryAt;
     private volatile long memoryRetryAt;
     private volatile long quotaRetryAt;
     private final LanguageIdentifier languageId = LanguageIdentification.getClient(
@@ -283,9 +286,23 @@ final class TranslationEngine {
             if (!stored.equals(credentialVersion) || !region.equals(azureRegion)) {
                 stopOnline();
                 credentialVersion = stored;
-                azureKey = AzureCredentials.key(context);
+                azureKey = TranslationCredentials.key(context, SettingsStore.AZURE_KEY);
                 azureRegion = region;
                 azureRetryAt = 0;
+            }
+            String baiduStored = prefs.getString(SettingsStore.BAIDU_KEY, "");
+            String appId = prefs.getString(SettingsStore.BAIDU_APP_ID, "");
+            if (!baiduStored.equals(baiduCredentialVersion) || !appId.equals(baidu.appId())) {
+                stopOnline();
+                baiduCredentialVersion = baiduStored;
+                baidu = new BaiduTranslation.Credentials(appId,
+                        TranslationCredentials.key(context, SettingsStore.BAIDU_KEY));
+                baiduRetryAt = 0;
+                failures.evictAll();
+                for (String cacheKey : cache.snapshot().keySet()) {
+                    if (cacheKey.startsWith("online/")) cache.remove(cacheKey);
+                }
+                prefetchedResults.evictAll();
             }
         }
         prepare(from, to, useOnline, false);
@@ -480,6 +497,7 @@ final class TranslationEngine {
         for (String text : batch) if (visibleRequests.contains(text)) startedOnScreen.add(text);
         String credential = azureKey;
         String region = azureRegion;
+        BaiduTranslation.Credentials baiduConfig = baidu;
         DiagnosticsRecorder.Mode mode = diagnosticMode(true, credential);
         long dispatchStarted = System.nanoTime();
         Future<?> future = network.submit(() -> {
@@ -521,7 +539,7 @@ final class TranslationEngine {
                 }
             } : null;
             OnlineTranslation.BatchResult translated = OnlineTranslation.routed(needsTranslation, primary,
-                    text -> backupChain(mode, detected.get(text), to, text));
+                    text -> backupChain(mode, baiduConfig, detected.get(text), to, text));
             if (Thread.currentThread().isInterrupted()) return;
             values.putAll(translated.values());
             boolean rateLimited = translated.rateLimited();
@@ -537,7 +555,7 @@ final class TranslationEngine {
                     for (String text : startedOnScreen) if (values.containsKey(text)) {
                         discarded++;
                         if (online && target.equals(to) && onlineSourceHint.equals(hint)
-                                && credential.equals(azureKey) && region.equals(azureRegion))
+                                && credential.equals(azureKey) && region.equals(azureRegion) && baiduConfig.equals(baidu))
                             retryCurrentTextOnce(text, hint, to, true);
                     }
                     DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.STALE_RESULT, discarded);
@@ -651,11 +669,16 @@ final class TranslationEngine {
         }
     }
 
-    private String backupChain(DiagnosticsRecorder.Mode mode, String from, String to, String text)
+    private String backupChain(DiagnosticsRecorder.Mode mode, BaiduTranslation.Credentials baiduConfig,
+                               String from, String to, String text)
             throws IOException, JSONException {
         if (Thread.currentThread().isInterrupted()) throw new IOException("Translation cancelled");
-        // An explicitly configured Azure engine still runs in the primary slot.
-        // In the free backup chain an installed local model avoids a wasted HTTP call.
+        if (baiduConfig.configured() && BaiduTranslation.supports(from, to)
+                && SystemClock.uptimeMillis() >= baiduRetryAt) {
+            String translated = translateBaidu(mode, baiduConfig, text);
+            if (translated != null) return translated;
+        }
+        // An installed local model avoids a call to the public backup services.
         String local = alreadyDownloaded(mode, from, to, text);
         if (local != null) {
             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.MLKIT_FIRST_USED, 1);
@@ -712,6 +735,30 @@ final class TranslationEngine {
         }
         if (failure instanceof JSONException json) throw json;
         throw (IOException) failure;
+    }
+
+    private String translateBaidu(DiagnosticsRecorder.Mode mode, BaiduTranslation.Credentials credentials, String text) {
+        List<String> pieces = OnlineTranslation.splitUtf8(text, BaiduTranslation.CHUNK_BYTES);
+        if (pieces.isEmpty()) return null;
+        Future<String> remote = requestProvider(cancelled -> measured(mode, DiagnosticsRecorder.Engine.BAIDU,
+                1, cancelled, () -> BaiduTranslation.translate(pieces, credentials)));
+        if (remote == null) return null;
+        long deadline = OnlineTranslation.remoteWaitMillis(pieces.size());
+        long delay = 15_000;
+        try {
+            return OnlineTranslation.awaitProvider(remote, deadline);
+        } catch (TimeoutException slow) {
+            DIAG.providerDeadline(mode, DiagnosticsRecorder.Engine.BAIDU, 1, deadline);
+        } catch (OnlineTranslation.HttpFailure rejected) {
+            if (rejected.status == 429 || rejected.status == 403) delay = 60_000;
+        } catch (IOException | JSONException unavailable) {
+            // The original text can still use the previously available engines.
+        } finally {
+            remote.cancel(true);
+        }
+        if (!Thread.currentThread().isInterrupted() && credentials.equals(baidu))
+            baiduRetryAt = SystemClock.uptimeMillis() + delay;
+        return null;
     }
 
     private String memory(DiagnosticsRecorder.Mode mode, String from, String to, List<String> pieces,

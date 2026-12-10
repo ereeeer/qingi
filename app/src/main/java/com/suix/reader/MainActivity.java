@@ -58,6 +58,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     private TextView compareValue;
     private TextView ballValue;
     private TextView azureValue;
+    private TextView baiduValue;
     private LinearLayout azureGroup;
     private TextView translatedTab;
     private TextView originalTab;
@@ -246,7 +247,8 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         compareValue = setting(controls, "原文对照", true, () -> toggle(SettingsStore.COMPARE, false));
         ballValue = setting(controls, "悬浮球", true, () -> toggle(SettingsStore.BALL, true));
         azureGroup = column();
-        azureValue = setting(azureGroup, "微软翻译", true, this::chooseAzure);
+        azureValue = setting(azureGroup, "微软翻译", true, () -> chooseOnlineProvider(false));
+        baiduValue = setting(azureGroup, "百度翻译（英译中）", true, () -> chooseOnlineProvider(true));
         controls.addView(azureGroup);
         LinearLayout modelGroup = column();
         modelValue = setting(modelGroup, "离线翻译模型", true, () -> {
@@ -471,6 +473,8 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         azureGroup.setVisibility(online ? View.VISIBLE : View.GONE);
         azureValue.setText(prefs.contains(SettingsStore.AZURE_KEY)
                 && !prefs.getString(SettingsStore.AZURE_KEY, "").isEmpty() ? "已配置  ›" : "可选配置  ›");
+        baiduValue.setText(!prefs.getString(SettingsStore.BAIDU_APP_ID, "").isEmpty()
+                && !prefs.getString(SettingsStore.BAIDU_KEY, "").isEmpty() ? "已配置  ›" : "可选配置  ›");
         compareValue.setText(SettingsStore.compare(this) ? "开启" : "关闭");
         ballValue.setText(SettingsStore.ball(this) ? "显示" : "隐藏");
         modelValue.setText(switch (model) {
@@ -545,7 +549,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
                             if (index == 1 && !online) {
                                 new AlertDialog.Builder(this)
                                         .setTitle("启用在线翻译")
-                                        .setMessage("待译文字会发给 MyMemory 或支持该语对的 Apertium。已配置 Azure 时优先使用微软翻译。在线响应慢时优先尝试已下载的离线模型。截图和图片在本机识字。")
+                                        .setMessage("在线翻译会把待译文字发给翻译服务。已配置的微软翻译优先使用，其次是已配置的百度英译中、设备端模型和可用的在线备用服务。截图和图片在本机识字。")
                                         .setNegativeButton("取消", null)
                                         .setPositiveButton("启用在线", (prompt, button) -> changeMode(true))
                                         .show();
@@ -567,38 +571,57 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         sync();
     }
 
-    private void chooseAzure() {
+    private void chooseOnlineProvider(boolean baidu) {
+        String provider = baidu ? "百度翻译" : "微软翻译";
+        String keyPref = baidu ? SettingsStore.BAIDU_KEY : SettingsStore.AZURE_KEY;
+        String idPref = baidu ? SettingsStore.BAIDU_APP_ID : SettingsStore.AZURE_REGION;
         LinearLayout panel = column();
         panel.setPadding(dp(22), dp(14), dp(22), 0);
-        panel.addView(label("填写你自己的 Microsoft Azure Translator 密钥和资源区域。配置后优先用微软批量翻译。", 13, MUTED, false));
+        panel.addView(label(baidu
+                ? "填写百度翻译开放平台的 APP ID 和密钥。启用后，待译英文会发给百度。免费额度和超额计费以百度账号为准。"
+                : "填写 Microsoft Azure Translator 密钥和资源区域。配置后优先用微软批量翻译。", 13, MUTED, false));
         EditText key = new EditText(this);
-        key.setHint("Azure Translator 密钥");
+        key.setHint(baidu ? "百度应用密钥" : "Azure Translator 密钥");
         key.setSaveEnabled(false);
         key.setSingleLine();
         key.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        key.setText(AzureCredentials.key(this));
+        key.setText(TranslationCredentials.key(this, keyPref));
         panel.addView(key);
-        EditText region = new EditText(this);
-        region.setHint("资源区域，如 eastus");
-        region.setSingleLine();
-        region.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        region.setText(prefs.getString(SettingsStore.AZURE_REGION, ""));
-        panel.addView(region);
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("微软翻译配置").setView(panel)
+        EditText id = new EditText(this);
+        id.setHint(baidu ? "百度 APP ID" : "资源区域，如 eastus");
+        id.setSingleLine();
+        id.setInputType(baidu ? InputType.TYPE_CLASS_NUMBER
+                : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        id.setText(prefs.getString(idPref, ""));
+        panel.addView(id);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(provider + "配置").setView(panel)
                 .setNegativeButton("取消", null)
                 .setNeutralButton("清除配置", (prompt, button) -> {
-                    AzureCredentials.store(this, "", "");
+                    TranslationCredentials.store(this, keyPref, "", idPref, "");
                     sync();
                 })
-                .setPositiveButton("保存", (prompt, button) -> {
-                    if (!AzureCredentials.store(this, key.getText().toString().trim(),
-                            region.getText().toString().trim().toLowerCase(java.util.Locale.ROOT))) {
-                        Toast.makeText(this, "设备无法保护并保存密钥", Toast.LENGTH_LONG).show();
-                    }
-                    sync();
-                }).create();
+                .setPositiveButton("保存", null).create();
         dialog.getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+            String value = id.getText().toString().trim();
+            String secret = key.getText().toString().trim();
+            if (baidu && !value.matches("[0-9]+")) {
+                id.setError("请输入百度 APP ID");
+                return;
+            }
+            if (baidu && secret.isEmpty()) {
+                key.setError("请输入百度应用密钥");
+                return;
+            }
+            if (!TranslationCredentials.store(this, keyPref, secret, idPref,
+                    baidu ? value : value.toLowerCase(java.util.Locale.ROOT))) {
+                Toast.makeText(this, "设备无法保护并保存密钥", Toast.LENGTH_LONG).show();
+                return;
+            }
+            sync();
+            dialog.dismiss();
+        });
     }
 
     private void chooseFontSize() {

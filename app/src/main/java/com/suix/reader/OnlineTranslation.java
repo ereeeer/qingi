@@ -194,7 +194,7 @@ final class OnlineTranslation {
         return translated;
     }
 
-    private static String post(String address, byte[] payload, String type, Map<String, String> headers)
+    static String post(String address, byte[] payload, String type, Map<String, String> headers)
             throws IOException {
         HttpsURLConnection connection = (HttpsURLConnection) new URL(address).openConnection();
         connection.setRequestMethod("POST");

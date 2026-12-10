@@ -19,6 +19,8 @@ final class SettingsStore {
     static final String BALL = "ball";
     static final String AZURE_KEY = "azure_key";
     static final String AZURE_REGION = "azure_region";
+    static final String BAIDU_KEY = "baidu_key";
+    static final String BAIDU_APP_ID = "baidu_app_id";
     static final int MIN_FONT_SCALE = 70;
     static final int MAX_FONT_SCALE = 150;
     static final int DEFAULT_FONT_SCALE = 125;

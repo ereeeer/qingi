@@ -14,12 +14,12 @@ import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
-final class AzureCredentials {
+final class TranslationCredentials {
     private static final String ALIAS = "suiyi.azure.translator";
     private static final int IV_SIZE = 12;
 
-    static String key(Context context) {
-        String stored = SettingsStore.prefs(context).getString(SettingsStore.AZURE_KEY, "");
+    static String key(Context context, String keyPreference) {
+        String stored = SettingsStore.prefs(context).getString(keyPreference, "");
         if (stored.isEmpty()) return "";
         try {
             byte[] payload = Base64.decode(stored, Base64.NO_WRAP);
@@ -34,7 +34,8 @@ final class AzureCredentials {
         }
     }
 
-    static boolean store(Context context, String key, String region) {
+    static boolean store(Context context, String keyPreference, String key,
+                         String idPreference, String id) {
         try {
             String stored = "";
             if (!key.isEmpty()) {
@@ -47,8 +48,8 @@ final class AzureCredentials {
                 System.arraycopy(content, 0, combined, iv.length, content.length);
                 stored = Base64.encodeToString(combined, Base64.NO_WRAP);
             }
-            SettingsStore.prefs(context).edit().putString(SettingsStore.AZURE_KEY, stored)
-                    .putString(SettingsStore.AZURE_REGION, region).apply();
+            SettingsStore.prefs(context).edit().putString(keyPreference, stored)
+                    .putString(idPreference, id).apply();
             return true;
         } catch (java.security.GeneralSecurityException | java.io.IOException unavailable) {
             return false;

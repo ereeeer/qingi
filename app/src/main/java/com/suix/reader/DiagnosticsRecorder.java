@@ -38,7 +38,7 @@ final class DiagnosticsRecorder {
     private final LongAdder[] renderIssues = counters(RENDER_ISSUES.length);
     enum Phase { IDLE, DRAG, FLING, UNKNOWN }
     enum Mode { OFFLINE, ONLINE, AZURE }
-    enum Engine { NONE, CACHE, MLKIT_OFFLINE, GOOGLE, MYMEMORY, APERTIUM, AZURE, BUNDLED_OFFLINE }
+    enum Engine { NONE, CACHE, MLKIT_OFFLINE, GOOGLE, MYMEMORY, APERTIUM, AZURE, BUNDLED_OFFLINE, BAIDU }
     enum Outcome { OK, FAILED, THROTTLED, TIMEOUT, CANCELLED, FALLBACK_STARTED }
     enum ProviderFailure { NONE, HTTP, DNS, TLS, INVALID_RESPONSE, IO }
     enum ModelEvent { STARTED, READY, FAILED, TIMEOUT }
