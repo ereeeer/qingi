@@ -31,6 +31,22 @@ public class ReportArchiveTest {
         assertArrayEquals(original.getBytes(java.nio.charset.StandardCharsets.UTF_8), out.toByteArray());
     }
 
+    @Test public void firstAndRepeatedExportsGetDistinctTxtNames() {
+        String first = ReportArchive.exportName(1, 1234567890000L);
+        assertTrue(first.startsWith("Qingi-runtime-diagnostics-"));
+        assertTrue(first.endsWith(".txt"));
+        assertFalse(first.contains("merged"));
+        assertNotEquals(first, ReportArchive.exportName(1, 1234567890001L));
+        assertTrue(ReportArchive.exportName(2, 1234567890000L).contains("merged"));
+    }
+
+    @Test public void emptyArchiveEntryCannotReportACompletedExport() throws Exception {
+        File dir = storage.newFolder("empty");
+        ReportArchive.write(dir, "reading-first.txt", "");
+        var selection = ReportArchive.select(dir, java.util.Collections.singletonList("reading-first.txt"));
+        assertThrows(java.io.IOException.class, () -> selection.exportTo(new java.io.ByteArrayOutputStream()));
+    }
+
     @Test public void mergesOnlySelectedRecordsInOrderAndLeavesOriginalsIntact() throws Exception {
         File dir = storage.newFolder("merged");
         ReportArchive.write(dir, "reading-old.txt", "scrollErrorSamples=3\nold");

@@ -24,6 +24,12 @@ final class ReportArchive {
         return files;
     }
 
+    static String exportName(int count, long time) {
+        String prefix = count > 1 ? "Qingi-runtime-diagnostics-merged-" : "Qingi-runtime-diagnostics-";
+        return prefix + new java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.ROOT)
+                .format(new Date(time)) + ".txt";
+    }
+
     static Selection select(File dir, List<String> names) throws IOException {
         if (names.isEmpty()) throw new IOException("No report selected");
         File root = dir.getCanonicalFile();
@@ -60,8 +66,11 @@ final class ReportArchive {
                 if (merged) text(out, "\n===== BEGIN REPORT " + number + " savedAt="
                         + java.time.Instant.ofEpochMilli(file.lastModified()) + " =====\n");
                 try (InputStream in = new FileInputStream(file)) {
-                    int length;
-                    while ((length = in.read(buffer)) != -1) out.write(buffer, 0, length);
+                    int length = in.read(buffer);
+                    if (length < 0) throw new IOException("Empty report");
+                    do {
+                        out.write(buffer, 0, length);
+                    } while ((length = in.read(buffer)) != -1);
                 }
                 if (merged) text(out, "\n===== END REPORT " + number + " =====\n");
             }

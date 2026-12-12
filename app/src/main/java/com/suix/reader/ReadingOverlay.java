@@ -35,7 +35,7 @@ final class ReadingOverlay extends View {
     private final Rect insetMask = new Rect();
     private List<Rect> protectedAreas = java.util.Collections.emptyList();
     private List<Rect> surroundingText = java.util.Collections.emptyList();
-    private boolean moving;
+    private boolean moving, firstPaintSaved;
     private final ScrollMotion motion = new ScrollMotion();
     private final VisualTrail visualTrail = new VisualTrail();
     private int flowGroup;
@@ -820,6 +820,10 @@ final class ReadingOverlay extends View {
         canvas.restoreToCount(checkpoint);
         requestRefresh(moving);
         recordDraw(drawStarted, moving, frameApplied, protectedAreas.size());
+        if (frameApplied > 0 && !firstPaintSaved) {
+            firstPaintSaved = true;
+            ReadingReports.checkpoint(getContext(), true);
+        }
         if (moving && frameApplied > 0 || needEvidence) requestMeasuredAnchor.run();
         // Every frame while the page is moving, so a block that has not been
         // sampled again still gets the same slide as the ones that have.

@@ -67,6 +67,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     private boolean previewTranslated = true;
     private java.util.ArrayList<String> pendingReportNames;
     private boolean loadingReportList;
+    private TextView exportValue;
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -277,7 +278,8 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
             setting(controls, "快捷设置开关", false, this::addTile).setText("添加");
         }
         divider(controls);
-        setting(controls, "导出运行记录", false, this::chooseReportDestination).setText("保存 TXT");
+        exportValue = setting(controls, "导出运行记录", false, this::chooseReportDestination);
+        exportValue.setText("保存 TXT");
         insert(content, controls, 9);
         TextView privacy = label("离线模型下载后在设备上翻译。在线模式会提前发送邻近待译段落。离线语言不等于图片识字语言；图片识字始终在本机处理。", 12, MUTED, false);
         privacy.setLineSpacing(dp(4), 1);
@@ -287,17 +289,19 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     }
 
     private void chooseReportDestination() {
-        if (pendingReportNames != null || loadingReportList) return;
+        if (loadingReportList) return;
+        // A new tap on this foreground Activity can retry a picker lost to process recreation.
+        pendingReportNames = null;
         loadingReportList = true;
+        exportValue.setText("正在读取…");
         ReadingReports.IO.execute(() -> {
             try {
-                ReadingReports.save(this);
-                java.io.File[] files = ReportArchive.list(ReadingReports.dir(this));
+                java.io.File[] files = ReadingReports.forExport(getApplicationContext());
                 if (files.length == 0) {
                     long connected = getSharedPreferences("report-state", MODE_PRIVATE).getLong("connected", 0);
                     String state = connected == 0 ? "尚未记录到服务连接" : "最近服务连接 " + java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(connected));
                     runOnUiThread(() -> {
-                        loadingReportList = false;
+                        reportListLoaded();
                         if (!isDestroyed() && !isFinishing()) new AlertDialog.Builder(this).setTitle("未采集到阅读记录")
                                 .setMessage(state + "。请开启伴随翻译，到第三方应用阅读后再导出。")
                                 .setPositiveButton("知道了", null).show();
@@ -307,10 +311,15 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
                 String[] labels = new String[files.length];
                 for (int i = 0; i < files.length; i++) {
                     java.util.regex.Pattern counts = java.util.regex.Pattern.compile("(?:^| )(draws|submittedSegments)=(\\d+)");
-                    String draws = "0", segments = "0";
+                    String draws = "0", segments = "0", version = "";
                     try (java.io.BufferedReader reader = java.nio.file.Files.newBufferedReader(files[i].toPath())) {
                         String line;
                         while ((line = reader.readLine()) != null) {
+                            if (line.startsWith("versionName=")) version = line.substring(12) + " · ";
+                            if (version.isEmpty() && line.startsWith("SUIYI_RUNTIME_DIAGNOSTICS")) {
+                                java.util.regex.Matcher code = java.util.regex.Pattern.compile("versionCode=(\\d+)").matcher(line);
+                                if (code.find()) version = "版本号 " + code.group(1) + " · ";
+                            }
                             java.util.regex.Matcher m = counts.matcher(line);
                             if (m.find()) {
                                 if ("draws".equals(m.group(1))) draws = m.group(2);
@@ -319,43 +328,45 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
                         }
                     }
                     labels[i] = java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(files[i].lastModified()))
-                            + " · 提交 " + segments + " 段 · 绘制 " + draws + " 次";
+                            + "\n" + version + "提交 " + segments + " 段 · 绘制 " + draws + " 次";
                 }
                 runOnUiThread(() -> {
-                    loadingReportList = false;
+                    reportListLoaded();
                     if (isDestroyed() || isFinishing() || pendingReportNames != null) return;
-                    if (files.length == 1) {
-                        openReportPicker(java.util.Collections.singletonList(files[0].getName()));
-                        return;
-                    }
                     showReportSelection(files, labels);
                 });
-            } catch (IOException e) {
+            } catch (IOException | RuntimeException e) {
                 runOnUiThread(() -> {
-                    loadingReportList = false;
+                    reportListLoaded();
                     if (!isDestroyed() && !isFinishing()) Toast.makeText(this, "读取本机记录失败", Toast.LENGTH_LONG).show();
                 });
             }
         });
     }
 
+    private void reportListLoaded() {
+        loadingReportList = false;
+        exportValue.setText("保存 TXT");
+    }
+
     private void showReportSelection(java.io.File[] files, String[] labels) {
         boolean[] checked = new boolean[files.length];
         checked[0] = true;
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("选择要导出的记录")
+        boolean downloads = Build.VERSION.SDK_INT >= 29;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle("选择要导出的记录")
                 .setMultiChoiceItems(labels, checked, (window, index, selected) -> {
                     checked[index] = selected;
                     updateReportSelection((AlertDialog) window, checked);
                 })
-                .setNeutralButton("全选", null)
-                .setNegativeButton("取消", null)
-                .setPositiveButton("导出 1 份", (window, button) -> {
-                    java.util.ArrayList<String> names = new java.util.ArrayList<>();
-                    for (int i = 0; i < checked.length; i++) if (checked[i]) names.add(files[i].getName());
-                    openReportPicker(names);
-                }).create();
+                .setNegativeButton(downloads ? "另存为…" : "取消", (window, button) -> {
+                    if (downloads) openReportPicker(selectedReports(files, checked));
+                })
+                .setPositiveButton(downloads ? "保存到下载" : "导出", null);
+        if (checked.length > 1) builder.setNeutralButton("全选", null);
+        else if (downloads) builder.setNeutralButton("取消", null);
+        AlertDialog dialog = builder.create();
         dialog.setOnShowListener(window -> {
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
+            if (checked.length > 1) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
                 boolean select = selectedCount(checked) != checked.length;
                 for (int i = 0; i < checked.length; i++) {
                     checked[i] = select;
@@ -363,9 +374,55 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
                 }
                 updateReportSelection(dialog, checked);
             });
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                java.util.List<String> names = selectedReports(files, checked);
+                if (downloads) saveToDownloads(dialog, checked, names);
+                else {
+                    dialog.dismiss();
+                    openReportPicker(names);
+                }
+            });
             updateReportSelection(dialog, checked);
         });
         dialog.show();
+    }
+
+    private static java.util.List<String> selectedReports(java.io.File[] files, boolean[] checked) {
+        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        for (int i = 0; i < checked.length; i++) if (checked[i]) names.add(files[i].getName());
+        return names;
+    }
+
+    @android.annotation.TargetApi(29)
+    private void saveToDownloads(AlertDialog dialog, boolean[] checked, java.util.List<String> names) {
+        if (names.isEmpty()) return;
+        String filename = ReportArchive.exportName(names.size(), System.currentTimeMillis());
+        android.content.Context app = getApplicationContext();
+        dialog.setTitle("正在保存…");
+        dialog.getListView().setEnabled(false);
+        for (int button : new int[]{AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL, AlertDialog.BUTTON_POSITIVE})
+            dialog.getButton(button).setEnabled(false);
+        ReadingReports.IO.execute(() -> {
+            try {
+                ReportArchive.Selection selection = ReportArchive.select(ReadingReports.dir(app), names);
+                ReportDownloads.save(app.getContentResolver(), selection, filename);
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && dialog.isShowing()) dialog.dismiss();
+                    Toast.makeText(app, "已保存到 下载/Qingi/" + filename, Toast.LENGTH_LONG).show();
+                });
+            } catch (IOException | RuntimeException failure) {
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !dialog.isShowing()) {
+                        Toast.makeText(app, "保存失败，记录仍在轻译中", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    dialog.getListView().setEnabled(true);
+                    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(true);
+                    updateReportSelection(dialog, checked);
+                    dialog.setTitle("保存失败，可重试或点「另存为」");
+                });
+            }
+        });
     }
 
     private static int selectedCount(boolean[] checked) {
@@ -378,8 +435,10 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         int count = selectedCount(checked);
         android.widget.Button export = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         export.setEnabled(count > 0);
-        export.setText(count > 1 ? "合并导出 " + count + " 份" : "导出 " + count + " 份");
-        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(count == checked.length ? "取消全选" : "全选");
+        dialog.setTitle("导出运行记录（已选 " + count + " 份）");
+        if (Build.VERSION.SDK_INT >= 29) dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(count > 0);
+        if (checked.length > 1) dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
+                .setText(count == checked.length ? "取消全选" : "全选");
     }
 
     private void openReportPicker(java.util.List<String> names) {
@@ -388,11 +447,10 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType("text/plain")
-                .putExtra(Intent.EXTRA_TITLE, names.size() == 1 ? "Qingi-runtime-diagnostics.txt"
-                        : "Qingi-runtime-diagnostics-merged.txt");
+                .putExtra(Intent.EXTRA_TITLE, ReportArchive.exportName(names.size(), System.currentTimeMillis()));
         try {
             startActivityForResult(intent, CREATE_DIAGNOSTICS);
-        } catch (android.content.ActivityNotFoundException unavailable) {
+        } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
             pendingReportNames = null;
             Toast.makeText(this, "系统文件选择器不可用", Toast.LENGTH_SHORT).show();
         }
@@ -422,13 +480,13 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
             String status;
             try {
                 ReportArchive.Selection selection = ReportArchive.select(ReadingReports.dir(app), requested);
-                try (OutputStream output = app.getContentResolver().openOutputStream(destination, "wt")) {
+                try (OutputStream output = app.getContentResolver().openOutputStream(destination, "w")) {
                     if (output == null) throw new IOException("Document could not be opened");
                     selection.exportTo(output);
                 }
                 status = requested.size() == 1 ? "运行记录已保存" : "已合并保存 " + requested.size() + " 份记录";
-            } catch (IOException | SecurityException failure) {
-                status = "保存运行记录失败";
+            } catch (IOException | RuntimeException failure) {
+                status = "另存失败，记录仍在轻译中，可换位置重试";
             }
             String message = status;
             runOnUiThread(() -> Toast.makeText(app, message, Toast.LENGTH_SHORT).show());

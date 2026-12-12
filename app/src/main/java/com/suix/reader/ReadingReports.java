@@ -26,18 +26,26 @@ final class ReadingReports {
         });
     }
 
-    static void save(Context c) throws IOException {
+    static File[] forExport(Context c) throws IOException {
+        // Serialized behind earlier checkpoints. Include the first draw even if
+        // the user opens export before the next periodic write.
+        save(c);
+        return ReportArchive.list(dir(c));
+    }
+
+    private static void save(Context c) throws IOException {
         DiagnosticsRecorder d = DiagnosticsRecorder.INSTANCE;
         long activity = d.activityCount();
-        if (activity == 0 || activity == saved) return;
-        int version;
-        try { version = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionCode; }
+        if (activity == 0 || activity == saved && new File(dir(c), FILE).isFile()) return;
+        android.content.pm.PackageInfo info;
+        try { info = c.getPackageManager().getPackageInfo(c.getPackageName(), 0); }
         catch (PackageManager.NameNotFoundException e) { throw new IOException(e); }
         StringWriter report = new StringWriter();
         report.write("savedAt=" + java.time.Instant.now() + " scope=reading_process\n");
+        report.write("versionName=" + info.versionName + "\n");
         report.write("serviceLastConnectedEpochMs=" + c.getSharedPreferences("report-state", Context.MODE_PRIVATE)
                 .getLong("connected", 0) + "\n");
-        d.writeReport(report, Build.VERSION.SDK_INT, version, SettingsStore.granted(c),
+        d.writeReport(report, Build.VERSION.SDK_INT, info.versionCode, SettingsStore.granted(c),
                 SettingsStore.prefs(c).getBoolean(SettingsStore.ACTIVE, false),
                 new DiagnosticsRecorder.Settings(SettingsStore.online(c) ? DiagnosticsRecorder.Mode.ONLINE :
                         DiagnosticsRecorder.Mode.OFFLINE, SettingsStore.source(c), SettingsStore.target(c)));
