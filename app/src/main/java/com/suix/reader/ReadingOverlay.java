@@ -345,8 +345,10 @@ final class ReadingOverlay extends View {
         this.protectedAreas = protectedAreas;
         this.surroundingText = surroundingText;
         this.otherWindows = blockingWindows;
-        if (this.moving && !moving) settleStarted = android.os.SystemClock.elapsedRealtimeNanos();
-        else if (moving) settleStarted = 0;
+        if (this.moving && !moving) {
+            motion.clear();
+            settleStarted = android.os.SystemClock.elapsedRealtimeNanos();
+        } else if (moving) settleStarted = 0;
         this.moving = moving;
         usableScreen.set(viewport);
         patches.clear();

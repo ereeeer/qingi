@@ -262,6 +262,22 @@ public class ScrollMotionTest {
         assertEquals(820, b.shown());
     }
 
+    @Test public void slowFirstDrawDoesNotSeverTheBindingDuringActiveMotion() {
+        pair(100, 100, 330, 830);
+        start(310);
+        add(a, 318, 310);
+        add(b, 830, 100);
+        motion.finish();
+        assertEquals(318, a.shown());
+        assertEquals(818, b.shown());
+        start(550);
+        add(a, 318, 310);
+        add(b, 830, 100);
+        motion.finish();
+        assertEquals(318, a.shown());
+        assertEquals(818, b.shown());
+    }
+
     @Test public void noAccumulatedDriftOverLongDragsAtDifferentRefreshRates() {
         for (int hz : new int[]{60, 90, 120, 144}) {
             for (int interval : new int[]{1, 2, 3, 4}) {

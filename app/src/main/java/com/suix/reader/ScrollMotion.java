@@ -40,6 +40,10 @@ final class ScrollMotion {
         long sampledAt, observedAt, remainderAt, duration;
         int remainder, direction, smallStep, trend;
 
+        void resetTiming() {
+            direction = remainder = smallStep = trend = 0;
+        }
+
         // An isolated few-pixel sign change can be sampling noise. Keep the
         // absolute baseline so that even a 1 px/reading drag eventually passes.
         boolean noise(int step) {
@@ -94,7 +98,12 @@ final class ScrollMotion {
     void begin(long nanos, int hz) {
         frame++;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
-        if (now == 0 || nanos < now || nanos - now >= ScrollMath.SETTLE_MS * MS) clear();
+        if (nanos < now) clear();
+        // A slow draw is not a new gesture. The service explicitly ends
+        // motion. Until then, discard old timing but keep the shared targets.
+        if (now > 0 && nanos - now >= ScrollMath.SETTLE_MS * MS) {
+            for (Page page : pages.values()) page.resetTiming();
+        }
         framePeriod = now == 0 ? period : Math.max(period, nanos - now);
         now = nanos;
     }
@@ -157,7 +166,7 @@ final class ScrollMotion {
         }
         if (allNew) {
             page.sampledAt = page.observedAt = latest;
-            page.direction = page.remainder = page.smallStep = page.trend = 0;
+            page.resetTiming();
         }
 
         int step = ScrollFollow.consensusDelta(page.steps, count);

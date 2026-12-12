@@ -27,6 +27,7 @@ public class ReadingOverlayMotionTest {
     private final Canvas canvas = new Canvas(pixels);
     private final int[] scan = new int[700 * 340];
     private ReadingOverlay view;
+    private long drawnAt;
 
     private <T> T nextFrame(Callable<T> work) throws Exception {
         FutureTask<T> task = new FutureTask<>(work);
@@ -57,6 +58,7 @@ public class ReadingOverlayMotionTest {
             assertTrue(view.movePrepared(rows, List.of(), List.of(), List.of()));
         }
         pixels.eraseColor(Color.TRANSPARENT);
+        drawnAt = SystemClock.elapsedRealtimeNanos();
         view.draw(canvas);
         int[] result = {-1, -1, -1, -1};
         for (int i = 0; i < 2; i++) {
@@ -73,6 +75,8 @@ public class ReadingOverlayMotionTest {
             assertTrue("missing mask", result[i * 2] >= 0);
             assertTrue("missing translated ink", result[i * 2 + 1] >= 0);
         }
+        android.util.Log.i("QingiProbe", "sample=" + offset + " move=" + move + " both=" + both
+                + " mask/ink=" + java.util.Arrays.toString(result) + " t=" + drawnAt / 1_000_000);
         return result;
     }
 
@@ -94,9 +98,19 @@ public class ReadingOverlayMotionTest {
                 int actual = current[0] - baseline[0];
                 assertTrue("overshoot", actual >= Math.min(offset, previous) && actual <= Math.max(offset, previous));
                 assertTrue("anchor", Math.abs(actual - offset) <= ScrollMotion.MAX_REMAINDER);
-                for (int i = 1; i < current.length; i++) assertEquals(actual, current[i] - baseline[i]);
-                int[] repeated = nextFrame(() -> draw(offset, false, false));
-                for (int i = 0; i < repeated.length; i++) assertEquals(offset, repeated[i] - baseline[i]);
+                for (int i = 1; i < current.length; i++)
+                    assertEquals("moving component " + i, actual, current[i] - baseline[i]);
+                long started = drawnAt;
+                int[] repeated;
+                do {
+                    repeated = nextFrame(() -> draw(offset, false, false));
+                    int distance = repeated[0] - baseline[0];
+                    assertTrue("within step", distance >= Math.min(actual, offset) && distance <= Math.max(actual, offset));
+                    for (int i = 1; i < repeated.length; i++)
+                        assertEquals("intermediate component " + i, distance, repeated[i] - baseline[i]);
+                } while (drawnAt - started < 16_000_000L);
+                for (int i = 0; i < repeated.length; i++)
+                    assertEquals("settled component " + i, offset, repeated[i] - baseline[i]);
                 previous = offset;
             }
         } finally {
