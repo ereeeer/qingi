@@ -1,0 +1,107 @@
+package com.suix.reader;
+
+import android.app.Instrumentation;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.os.SystemClock;
+import android.view.Choreographer;
+
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.Assert.*;
+
+/** Draw the real overlay on an Android bitmap, with deterministic text and node geometry. */
+public class ReadingOverlayMotionTest {
+    private final Instrumentation device = InstrumentationRegistry.getInstrumentation();
+    private final Rect screen = new Rect(0, 0, 900, 1300);
+    private final Bitmap pixels = Bitmap.createBitmap(900, 1300, Bitmap.Config.ARGB_8888);
+    private final Canvas canvas = new Canvas(pixels);
+    private final int[] scan = new int[700 * 340];
+    private ReadingOverlay view;
+
+    private <T> T nextFrame(Callable<T> work) throws Exception {
+        FutureTask<T> task = new FutureTask<>(work);
+        device.runOnMainSync(() -> Choreographer.getInstance().postFrameCallback(time -> task.run()));
+        return task.get(10, TimeUnit.SECONDS);
+    }
+
+    private TextRegion row(int id, int offset) {
+        int top = 330 + (id - 1) * 500 + offset;
+        return new TextRegion(new Rect(60, top, 840, top + 170), "An English paragraph " + id,
+                false, 56, ReadingOverlay.LEFT, Color.WHITE, Color.BLACK)
+                .inGroup(42, screen, false).fromNode(id);
+    }
+
+    private boolean prepare() {
+        long at = SystemClock.elapsedRealtimeNanos();
+        view.update(List.of(row(1, 0), row(2, 0)), screen, "zh", text -> "中文段落",
+                100, false, List.of(), List.of(), List.of(), true, region -> at);
+        return view.hasTranslations();
+    }
+
+    private int[] draw(int offset, boolean move, boolean both) {
+        if (move) {
+            long at = SystemClock.elapsedRealtimeNanos();
+            ArrayList<ReadingOverlay.Follow> rows = new ArrayList<>();
+            rows.add(new ReadingOverlay.Follow(row(1, offset), at));
+            if (both) rows.add(new ReadingOverlay.Follow(row(2, offset), at));
+            assertTrue(view.movePrepared(rows, List.of(), List.of(), List.of()));
+        }
+        pixels.eraseColor(Color.TRANSPARENT);
+        view.draw(canvas);
+        int[] result = {-1, -1, -1, -1};
+        for (int i = 0; i < 2; i++) {
+            int y = 140 + i * 500;
+            pixels.getPixels(scan, 0, 700, 100, y, 700, 340);
+            for (int j = 0; j < scan.length; j++) {
+                if (Color.alpha(scan[j]) == 0) continue;
+                if (result[i * 2] < 0) result[i * 2] = y + j / 700;
+                if (Color.red(scan[j]) < 100) {
+                    result[i * 2 + 1] = y + j / 700;
+                    break;
+                }
+            }
+            assertTrue("missing mask", result[i * 2] >= 0);
+            assertTrue("missing translated ink", result[i * 2 + 1] >= 0);
+        }
+        return result;
+    }
+
+    @Test public void maskAndInkStayTogetherAcrossMissedSamplesStopsAndReversals() throws Exception {
+        device.runOnMainSync(() -> {
+            view = new ReadingOverlay(device.getTargetContext(), () -> {}, () -> {}, ignored -> {});
+            view.layout(0, 0, screen.right, screen.bottom);
+        });
+        try {
+            long deadline = SystemClock.uptimeMillis() + 5000;
+            while (!nextFrame(this::prepare)) {
+                assertTrue("waiting for layout", SystemClock.uptimeMillis() < deadline);
+            }
+            int[] baseline = nextFrame(() -> draw(0, true, true));
+            int previous = 0;
+            for (int offset : new int[]{-12, -24, -36, -48, -60, -72, -84, -96, -96, -96, -60, -24, 0, 0}) {
+                boolean both = offset == previous;
+                int[] current = nextFrame(() -> draw(offset, true, both));
+                int actual = current[0] - baseline[0];
+                assertTrue("overshoot", actual >= Math.min(offset, previous) && actual <= Math.max(offset, previous));
+                assertTrue("anchor", Math.abs(actual - offset) <= ScrollMotion.MAX_REMAINDER);
+                for (int i = 1; i < current.length; i++) assertEquals(actual, current[i] - baseline[i]);
+                int[] repeated = nextFrame(() -> draw(offset, false, false));
+                for (int i = 0; i < repeated.length; i++) assertEquals(offset, repeated[i] - baseline[i]);
+                previous = offset;
+            }
+        } finally {
+            device.runOnMainSync(() -> view.release());
+            pixels.recycle();
+        }
+    }
+}

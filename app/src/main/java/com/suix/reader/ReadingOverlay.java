@@ -36,7 +36,7 @@ final class ReadingOverlay extends View {
     private List<Rect> protectedAreas = java.util.Collections.emptyList();
     private List<Rect> surroundingText = java.util.Collections.emptyList();
     private boolean moving;
-    private long lastPageDrawNanos;
+    private final ScrollMotion motion = new ScrollMotion();
     private final VisualTrail visualTrail = new VisualTrail();
     private int flowGroup;
     private java.util.Set<BlockKey> flowKeys = java.util.Collections.emptySet();
@@ -95,18 +95,13 @@ final class ReadingOverlay extends View {
         int visualEaseFrom, visualEaseTo;
         int settleY;
         int rhythmOffset, predecessorFromTop, rhythmicTextHeight;
-        int bridgeTop;
-        boolean bridgeReady, bridgeDropped;
-        int pageSourceTop;
-        long pageSourceAt;
-        boolean pageReady;
         DirectPlacement.Source direct;
         PresentedKey paintedKey;
         Fitted paintedFit;
         int paintedVariant;
         long paintedAt;
         Sample last = new Sample(), previous = new Sample();
-        final ScrollFollow.Glide glide = new ScrollFollow.Glide();
+        final ScrollMotion.Row motion = new ScrollMotion.Row();
         boolean relocation;
         long eventAt, comparedFrame;
         BlockState(long id) { this.id = id; }
@@ -332,8 +327,9 @@ final class ReadingOverlay extends View {
         scanFilteredCount = interactive;
     }
 
-    void update(List<TextRegion> regions, Rect viewport, String from, String to,
-                boolean online, int fontScale, boolean compare, List<Rect> protectedAreas,
+    void update(List<TextRegion> regions, Rect viewport, String to,
+                java.util.function.Function<String, String> translation,
+                int fontScale, boolean compare, List<Rect> protectedAreas,
                 List<Rect> surroundingText, List<Rect> blockingWindows,
                 boolean moving, java.util.function.ToLongFunction<TextRegion> positionTime) {
         long started = System.nanoTime();
@@ -348,10 +344,9 @@ final class ReadingOverlay extends View {
         List<LayoutKey> missing = new ArrayList<>();
         int rejected = 0, pendingLayout = 0, unavailablePosition = 0;
         waitingResults = rejectedResults = skippedResults = 0;
-        TranslationEngine engine = TranslationEngine.INSTANCE;
         long nanos = android.os.SystemClock.elapsedRealtimeNanos();
         for (TextRegion region : regions) {
-            String translated = engine.get(from, to, online, region.source);
+            String translated = translation.apply(region.source);
             if (translated == null) {
                 waitingResults++;
                 continue;
@@ -478,6 +473,8 @@ final class ReadingOverlay extends View {
     void clear() {
         layoutGeneration.incrementAndGet();
         clearFlow();
+        motion.clear();
+        moving = false;
         calibrationArea = null;
         presented.evictAll();
         drawStates.evictAll();
@@ -602,6 +599,7 @@ final class ReadingOverlay extends View {
         frameSkipped = skippedResults;
         super.onDraw(canvas);
         if (patches.isEmpty()) {
+            motion.clear();
             requestRefresh(false);
             recordDraw(drawStarted, moving, 0, 0);
             return;
@@ -627,8 +625,9 @@ final class ReadingOverlay extends View {
         for (Rect area : protectedAreas) canvas.clipOutRect(area);
         for (Rect area : otherWindows) canvas.clipOutRect(area);
         coverage.reset(patches.size());
-        boolean settling = false, needEvidence = false, gliding = false;
-        publishPageStep(moving);
+        boolean settling = false, needEvidence = false;
+        if (moving) motion.begin(drawSampleNanos, displayHz);
+        else motion.clear();
         for (Patch patch : patches) {
             patch.region = patch.baseRegion;
             patch.background = patch.baseBackground;
@@ -670,11 +669,11 @@ final class ReadingOverlay extends View {
                         DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.STALE_GEOMETRY_DISCARDED, 1);
                     }
                 }
-                int flowShift = 0;
+                int flowShift = VisualTrail.UNTRACKED;
                 if (moving && region.group != 0 && region.group == flowGroup && region.clip != null
                         && flowKeys.contains(BlockKey.of(region))) {
-                    int shift = visualTrail.displacement(trustedAt, drawSampleNanos);
-                    if (shift != 0) {
+                    int shift = visualTrail.trackedDisplacement(trustedAt, drawSampleNanos);
+                    if (shift != VisualTrail.UNTRACKED && visualTrail.latestAt() > trustedAt) {
                         drawRect.set(region.bounds);
                         drawRect.offset(0, shift);
                         if (Rect.intersects(drawRect, region.clip) && Rect.intersects(drawRect, usableScreen)
@@ -682,9 +681,10 @@ final class ReadingOverlay extends View {
                                         drawRect.bottom, drawSampleNanos, visualTrail)) flowShift = shift;
                     }
                 }
-                int gate = flowShift != 0 ? FinalPlacement.SHOW : patch.state.evidence.check(
+                int gate = flowShift != VisualTrail.UNTRACKED ? FinalPlacement.SHOW : patch.state.evidence.check(
                         region.bounds.left, region.bounds.top, region.bounds.bottom, drawSampleNanos);
-                if (flowShift != 0) {
+                if (flowShift != VisualTrail.UNTRACKED) patch.finalAt = visualTrail.latestAt();
+                if (flowShift != VisualTrail.UNTRACKED && flowShift != 0) {
                     drawRect.set(region.bounds);
                     drawRect.offset(0, flowShift);
                     patch.region = region.atPosition(drawRect, region.clip);
@@ -702,7 +702,7 @@ final class ReadingOverlay extends View {
                     needEvidence = true;
                     // Keep the block. Hiding it here uncovers the English.
                 }
-                if (changed) DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.FINAL_GATE_RECOVERED, 1);
+                if (changed && gate == FinalPlacement.SHOW) DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.FINAL_GATE_RECOVERED, 1);
                 if (!moving && ScrollFollow.current(settleStarted, drawSampleNanos, FinalPlacement.SETTLE_MS)
                         && patch.state.last.nanos != 0) {
                     if (patch.state.settleCycle != settleStarted) {
@@ -736,26 +736,26 @@ final class ReadingOverlay extends View {
                 }
             }
             if (moving && !region.fromImage) {
-                long measuredAt = patch.finalAt > 0 && patch.finalAt != Long.MAX_VALUE
-                        ? patch.finalAt : drawSampleNanos;
-                int measuredTop = region.bounds.top;
-                int shown = patch.state.glide.place(measuredTop, measuredAt, drawSampleNanos, true);
-                int glideDy = shown - measuredTop;
-                // Keep drawing while the page moves. Hiding the block here is
-                // what left whole screens in English. The page step keeps the
-                // drawn position with the source, so a far reading is ignored
-                // instead of being a reason to drop the translation.
-                if (glideDy != 0) {
+                motion.add(patch.state.motion, region.group, region.bounds.top, patch.finalAt,
+                        patch.exactAt != 0 && patch.exactAt == patch.finalAt);
+            }
+        }
+
+        // Collect corrected node/flow coordinates first. Place each paragraph
+        // exactly once, then clip the resulting position, including at screen edges.
+        if (moving) motion.finish();
+        for (Patch patch : patches) {
+            TextRegion region = patch.region;
+            if (moving && !region.fromImage) {
+                int dy = patch.state.motion.shown() - region.bounds.top;
+                if (dy != 0) {
                     drawRect.set(region.bounds);
-                    drawRect.offset(0, glideDy);
-                    if (region.clip == null || Rect.intersects(drawRect, region.clip)) {
-                        patch.region = region.atPosition(drawRect, region.clip);
-                        patch.background = shader(patch.region);
-                        region = patch.region;
-                    }
+                    drawRect.offset(0, dy);
+                    patch.region = region.atPosition(drawRect, region.clip);
+                    patch.background = shader(patch.region);
+                    region = patch.region;
                 }
-                if (patch.state.glide.animating(drawSampleNanos)) gliding = true;
-            } else patch.state.glide.place(region.bounds.top, drawSampleNanos, drawSampleNanos, false);
+            }
             patch.visibleSource.set(region.bounds);
             if (region.clip != null && !patch.visibleSource.intersect(region.clip)
                     || !patch.visibleSource.intersect(usableScreen) || canvas.quickReject(
@@ -766,7 +766,6 @@ final class ReadingOverlay extends View {
             }
             candidates.add(patch);
         }
-        pinBridges(candidates);
         for (Patch patch : candidates) {
             if (moving && conflictsWithVerifiedNeighbor(patch)) {
                 requestPriorityAnchor.accept(patch.region);
@@ -813,7 +812,7 @@ final class ReadingOverlay extends View {
         if (moving && frameApplied > 0 || needEvidence) requestMeasuredAnchor.run();
         // Every frame while the page is moving, so a block that has not been
         // sampled again still gets the same slide as the ones that have.
-        if (settling || gliding || moving) postInvalidateOnAnimation();
+        if (settling || moving) postInvalidateOnAnimation();
     }
 
     private boolean settleSafe(TextRegion region, int dy) {
@@ -857,167 +856,6 @@ final class ReadingOverlay extends View {
 
     int diagnosticRefreshHz() { return displayHz; }
     boolean hasTranslations() { return !patches.isEmpty(); }
-
-    /**
-     * Choose one page displacement before any block is placed. Agreeing blocks
-     * set it, even if the step is large. If no block has a new reading, keep
-     * the last page speed for a short coast. A disagreement does not freeze
-     * the page and does not adopt one bad coordinate.
-     */
-    private void publishPageStep(boolean moving) {
-        long now = drawSampleNanos;
-        float frameMs = 8f;
-        if (lastPageDrawNanos > 0 && now > lastPageDrawNanos) {
-            frameMs = (now - lastPageDrawNanos) / 1_000_000f;
-            if (frameMs < 1f) frameMs = 1f;
-            else if (frameMs > 32f) frameMs = 32f;
-        }
-        lastPageDrawNanos = now;
-        if (!moving) {
-            ScrollFollow.Glide.publishPageStep(0, false, now);
-            return;
-        }
-        int[] deltas = new int[patches.size()];
-        int count = 0;
-        boolean anyNew = false;
-        for (Patch patch : patches) {
-            if (patch.baseRegion.fromImage) continue;
-            int measured = patch.baseRegion.bounds.top;
-            long at = patch.trustedAt == Long.MAX_VALUE ? 0 : patch.trustedAt;
-            if (!patch.state.pageReady) {
-                patch.state.pageSourceTop = measured;
-                patch.state.pageSourceAt = at;
-                patch.state.pageReady = true;
-                continue;
-            }
-            deltas[count++] = measured - patch.state.pageSourceTop;
-            if (at > patch.state.pageSourceAt) anyNew = true;
-        }
-        int consensus = ScrollFollow.consensusDelta(deltas, count);
-        int step;
-        boolean known;
-        if (consensus != ScrollFollow.NO_PAGE_STEP && (anyNew || consensus != 0)) {
-            step = consensus;
-            known = true;
-        } else if (!anyNew) {
-            step = ScrollFollow.Glide.coastStep(now, frameMs);
-            known = step != 0 || ScrollFollow.Glide.coastFresh(now);
-        } else {
-            step = ScrollFollow.Glide.coastStep(now, frameMs);
-            known = step != 0;
-        }
-        ScrollFollow.Glide.publishPageStep(step, known, now);
-        if (known && anyNew) ScrollFollow.Glide.rememberPageSpeed(step, frameMs, now);
-        for (Patch patch : patches) {
-            if (patch.baseRegion.fromImage || !patch.state.pageReady) continue;
-            int measured = patch.baseRegion.bounds.top;
-            int predicted = patch.state.pageSourceTop + step;
-            if (Math.abs((long) measured - predicted) <= 48) patch.state.pageSourceTop = measured;
-            else patch.state.pageSourceTop = predicted;
-            long at = patch.trustedAt == Long.MAX_VALUE ? 0 : patch.trustedAt;
-            if (at > patch.state.pageSourceAt) patch.state.pageSourceAt = at;
-        }
-    }
-
-    /** Pin the paragraph above and the one below, then keep the span between them. */
-    private void pinBridges(List<Patch> blocks) {
-        if (!moving || blocks.size() < 2) {
-            for (Patch patch : blocks) rememberBridge(patch);
-            return;
-        }
-        int slop = Math.max(12, Math.round(24 * density));
-        boolean[] used = new boolean[blocks.size()];
-        for (int i = 0; i < blocks.size(); i++) {
-            if (used[i] || blocks.get(i).region.fromImage) continue;
-            int[] run = new int[blocks.size()];
-            int count = 0;
-            run[count++] = i;
-            used[i] = true;
-            boolean grew = true;
-            while (grew) {
-                grew = false;
-                for (int j = 0; j < blocks.size(); j++) {
-                    if (used[j] || blocks.get(j).region.fromImage) continue;
-                    int near = run[count - 1];
-                    if (!bridgeNeighbors(blocks.get(near), blocks.get(j), slop)
-                            && !bridgeNeighbors(blocks.get(j), blocks.get(near), slop)) continue;
-                    run[count++] = j;
-                    used[j] = true;
-                    grew = true;
-                }
-            }
-            if (count < 2) continue;
-            for (int a = 1; a < count; a++) {
-                int key = run[a];
-                int b = a;
-                while (b > 0 && blocks.get(run[b - 1]).region.bounds.top
-                        > blocks.get(key).region.bounds.top) {
-                    run[b] = run[b - 1];
-                    b--;
-                }
-                run[b] = key;
-            }
-            int[] now = new int[count];
-            int[] last = new int[count];
-            for (int n = 0; n < count; n++) {
-                Patch patch = blocks.get(run[n]);
-                now[n] = patch.region.bounds.top;
-                last[n] = patch.state.bridgeReady ? patch.state.bridgeTop : now[n];
-            }
-            int[] pinned = new int[count];
-            if (ScrollFollow.Glide.pageStepKnown()) {
-                int step = ScrollFollow.Glide.publishedPageStep();
-                for (int n = 0; n < count; n++) {
-                    Patch patch = blocks.get(run[n]);
-                    pinned[n] = patch.state.bridgeReady ? last[n] + step : now[n];
-                }
-            } else {
-                int[] ends = ScrollFollow.Bridge.ends(now[0], now[count - 1], last[0], last[count - 1]);
-                pinned[0] = ends[0];
-                pinned[count - 1] = ends[1];
-                for (int n = 1; n < count - 1; n++) {
-                    pinned[n] = ScrollFollow.Bridge.middle(ends[0], ends[1], last[0], last[count - 1], last[n]);
-                }
-            }
-            for (int n = 0; n < count; n++) {
-                moveBridge(blocks.get(run[n]), pinned[n]);
-                blocks.get(run[n]).state.glide.syncShown(blocks.get(run[n]).region.bounds.top);
-            }
-        }
-        for (Patch patch : blocks) rememberBridge(patch);
-    }
-
-    private static boolean bridgeNeighbors(Patch upper, Patch lower, int slop) {
-        if (upper.region.group == 0 || upper.region.group != lower.region.group) return false;
-        if (Math.abs(upper.region.bounds.left - lower.region.bounds.left) > slop) return false;
-        return lower.region.bounds.top >= upper.region.bounds.top;
-    }
-
-    private void moveBridge(Patch patch, int top) {
-        int dy = top - patch.region.bounds.top;
-        if (dy == 0) return;
-        drawRect.set(patch.region.bounds);
-        drawRect.offset(0, dy);
-        if (patch.region.clip != null && !Rect.intersects(drawRect, patch.region.clip)) {
-            // The paragraph has left the screen. Do not keep the edge as its anchor.
-            patch.state.bridgeReady = false;
-            patch.state.bridgeDropped = true;
-            return;
-        }
-        patch.region = patch.region.atPosition(drawRect, patch.region.clip);
-        patch.background = shader(patch.region);
-        patch.visibleSource.offset(0, dy);
-    }
-
-    private static void rememberBridge(Patch patch) {
-        if (patch.state.bridgeDropped) {
-            patch.state.bridgeDropped = false;
-            patch.state.bridgeReady = false;
-            return;
-        }
-        patch.state.bridgeTop = patch.region.bounds.top;
-        patch.state.bridgeReady = true;
-    }
 
     private boolean conflictsWithVerifiedNeighbor(Patch patch) {
         TextRegion row = patch.region;

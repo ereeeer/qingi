@@ -25,20 +25,24 @@ final class ScrollFollow {
      * block may contribute only a small step, so one bad coordinate cannot
      * become the page.
      */
+    static boolean agrees(int delta, int reference) {
+        return Integer.signum(delta) == Integer.signum(reference)
+                && Math.abs((long) delta - reference) <= 8;
+    }
+
+    // Sort the page's reusable scratch space, never the list of paragraphs.
     static int consensusDelta(int[] deltas, int count) {
         if (deltas == null || count <= 0) return NO_PAGE_STEP;
-        int[] copy = new int[count];
-        System.arraycopy(deltas, 0, copy, 0, count);
-        java.util.Arrays.sort(copy);
-        int median = copy[count / 2];
+        java.util.Arrays.sort(deltas, 0, count);
+        int median = deltas[count / 2];
         int agree = 0;
         for (int i = 0; i < count; i++) {
-            if (Math.abs((long) copy[i] - median) <= 28) agree++;
+            if (agrees(deltas[i], median)) agree++;
         }
         if (count == 1) {
-            return Math.abs(median) <= MAX_CONTAINER_STEP_PX ? median : NO_PAGE_STEP;
+            return Math.abs((long) median) <= MAX_CONTAINER_STEP_PX ? median : NO_PAGE_STEP;
         }
-        if (agree >= 2 && agree * 2 >= count) return median;
+        if (agree >= 2 && agree * 2 > count) return median;
         return NO_PAGE_STEP;
     }
     private static final long MS = 1_000_000L;
@@ -121,238 +125,6 @@ final class ScrollFollow {
             float coast = age <= 12f ? age : 12f * (HORIZON_MS - age) / (HORIZON_MS - 12f);
             if (coast <= 0f) return 0;
             return Math.round(Math.max(-18, Math.min(18, speed * coast)));
-        }
-    }
-
-    /**
-     * One page rate, applied to every block. A block that has not been sampled
-     * again still slides with the blocks that have. A few pixels of noise do not
-     * hop it, and a fresh still reading does not keep an extra lead.
-     */
-    static final class Glide {
-        private static final long MS = 1_000_000L;
-        /** Sign-flips of about this size showed up as fast little jumps on device. */
-        private static final float NOISE = 8f;
-        /** How far a block may run past its last real sample. More than this uncovers English. */
-        private static final float LEAD_CAP = 10f;
-        private static float sharedVelocity;
-        private static long sharedAt = Long.MIN_VALUE;
-        private static int framePageStep;
-        private static boolean framePageKnown;
-        private static long carriedDrawAt = Long.MIN_VALUE;
-
-        /** Page displacement chosen once for this draw, including a short coast. */
-        static void publishPageStep(int step, boolean known, long now) {
-            framePageStep = step;
-            framePageKnown = known;
-            if (known) {
-                carriedDrawAt = now;
-            }
-        }
-
-        static int publishedPageStep() {
-            return framePageKnown ? framePageStep : 0;
-        }
-
-        static boolean pageStepKnown() {
-            return framePageKnown;
-        }
-
-        static boolean coastFresh(long now) {
-            return sharedAt != Long.MIN_VALUE && now >= sharedAt && (now - sharedAt) / (float) MS <= 64f;
-        }
-
-        static int coastStep(long now, float frameMs) {
-            if (!coastFresh(now) || sharedVelocity == 0f) return 0;
-            return Math.round(sharedVelocity * frameMs);
-        }
-
-        static void rememberPageSpeed(int step, float frameMs, long now) {
-            if (frameMs < 1f) frameMs = 1f;
-            sharedVelocity = step / frameMs;
-            sharedAt = now;
-        }
-
-        /** Tests start from a quiet page. Production calls replace the rate on the next real step. */
-        static void resetShared() {
-            sharedVelocity = 0f;
-            sharedAt = Long.MIN_VALUE;
-            framePageStep = 0;
-            framePageKnown = false;
-            carriedDrawAt = Long.MIN_VALUE;
-        }
-
-        private boolean has, followPage = true;
-        private float shown, sample, velocity;
-        private int heldY;
-        private long sampleAt = Long.MIN_VALUE, drawnAt, heldAt;
-
-        int place(int measured, long measuredAt, long now, boolean moving) {
-            if (!moving || !has || measuredAt <= 0) {
-                // A first sample joins the page. Stopping the gesture does not.
-                snap(measured, measuredAt > 0 ? measuredAt : now, now, moving && !has);
-                return measured;
-            }
-            float frame = (now - drawnAt) / (float) MS;
-            if (frame < 1f) frame = 1f;
-            else if (frame > 32f) frame = 32f;
-            // Carry the whole page with one step before judging this reading.
-            // A far coordinate is then compared with the place the page reached,
-            // and is ignored instead of freezing the block.
-            boolean carried = framePageKnown;
-            if (carried) {
-                shown += framePageStep;
-                sample += framePageStep;
-            }
-            boolean newer = measuredAt > sampleAt;
-            boolean rewritten = measuredAt >= sampleAt && Math.round(sample) != measured;
-            if (newer || rewritten) accept(measured, measuredAt, now, carried);
-            float age = (now - sampleAt) / (float) MS;
-            if (age > 64f) velocity = 0f;
-            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            float lead = 0f;
-            if (!carried && rate != 0f && age > 0f && age <= 64f) {
-                lead = rate * Math.min(age, 10f);
-                if (lead > LEAD_CAP) lead = LEAD_CAP;
-                else if (lead < -LEAD_CAP) lead = -LEAD_CAP;
-            }
-            float error = sample + lead - shown;
-            float page = Math.abs(rate) * frame;
-            float step = 0f;
-            if (Math.abs(error) > 0.5f && (page >= 0.4f || Math.abs(error) > NOISE)) {
-                float limit = page >= 0.4f ? page : 3f;
-                step = Math.copySign(Math.min(Math.abs(error), limit), error);
-            }
-            shown += step;
-            drawnAt = now;
-            return Math.round(shown);
-        }
-
-        /** Keep the slide's own position on the place the bridge finally drew. */
-        void syncShown(int y) {
-            if (!has) return;
-            float dy = y - shown;
-            shown = y;
-            sample += dy;
-        }
-
-        /** True while this block, or the page it belongs to, is still sliding. */
-        boolean animating(long now) {
-            if (!has) return false;
-            float age = (now - sampleAt) / (float) MS;
-            float rate = velocity != 0f ? velocity : followPage ? shared(now) : 0f;
-            return rate != 0f && age >= 0f && age < 64f
-                    || Math.abs(shown - sample) > 1.5f && age >= 0f && age < 64f;
-        }
-
-        private void accept(int measured, long measuredAt, long now, boolean carried) {
-            float gap = measuredAt > sampleAt
-                    ? (measuredAt - sampleAt) / (float) MS
-                    : Math.max(8f, (now - drawnAt) / (float) MS);
-            float distance = measured - sample;
-            // sample already includes this frame's page step. A reading that
-            // stayed behind, opposite that step, is the old coordinate.
-            boolean againstPage = carried && Math.abs(framePageStep) > NOISE
-                    && distance * framePageStep < 0f && Math.abs(distance) > NOISE;
-            if (againstPage || Math.abs(distance) > MAX_CONTAINER_STEP_PX || gap > 90f && Math.abs(distance) > NOISE) {
-                // A far or late reading is not this block's position. Ignore the
-                // coordinate. The page step already moved shown and sample, so
-                // the block keeps sliding with the page instead of freezing.
-                heldY = measured;
-                heldAt = measuredAt;
-                return;
-            }
-            if (gap < 2f) return;
-            if (Math.abs(distance) < 1f) {
-                // Measured again and it did not move. Do not keep an extra lead
-                // on this frame. The page rate stays for every other block.
-                velocity = 0f;
-                sampleAt = measuredAt;
-                return;
-            }
-            // A few pixels the other way is wobble. Same-direction drift accumulates
-            // until it is a real step, so a slow page still starts the slide.
-            if (Math.abs(distance) <= NOISE) {
-                if (velocity != 0f && Math.signum(distance) != Math.signum(velocity)) velocity = 0f;
-                return;
-            }
-            float v = distance / gap;
-            if (velocity != 0f && Math.signum(v) != Math.signum(velocity)) velocity = v * 0.45f;
-            else velocity = Math.abs(velocity) < 0.05f ? v : velocity * 0.45f + v * 0.55f;
-            sample = measured;
-            sampleAt = measuredAt;
-            followPage = true;
-            sharedVelocity = velocity;
-            sharedAt = measuredAt;
-        }
-
-        private static float shared(long now) {
-            if (sharedAt == Long.MIN_VALUE || now < sharedAt) return 0f;
-            if ((now - sharedAt) / (float) MS > 56f) return 0f;
-            return sharedVelocity;
-        }
-
-        private void snap(float y, long at, long now, boolean follow) {
-            has = true;
-            shown = sample = y;
-            velocity = 0f;
-            followPage = follow;
-            sampleAt = at;
-            drawnAt = now;
-        }
-    }
-
-    /**
-     * Two adjacent paragraphs are the ends of one bridge. An end that jumps
-     * alone keeps the other end's last stable side. The block between them
-     * stays on that span and cannot teleport by itself.
-     */
-    static final class Bridge {
-        static int[] ends(int upperNow, int lowerNow, int lastUpper, int lastLower) {
-            int du = upperNow - lastUpper;
-            int dl = lowerNow - lastLower;
-            boolean upperTrusted = Math.abs(du) <= MAX_CONTAINER_STEP_PX;
-            boolean lowerTrusted = Math.abs(dl) <= MAX_CONTAINER_STEP_PX;
-            int upper;
-            int lower;
-            if (upperTrusted && lowerTrusted) {
-                upper = upperNow;
-                lower = lowerNow;
-            } else if (upperTrusted) {
-                upper = upperNow;
-                lower = lastLower + du;
-            } else if (lowerTrusted) {
-                lower = lowerNow;
-                upper = lastUpper + dl;
-            } else {
-                upper = lastUpper;
-                lower = lastLower;
-            }
-            int gap = Math.max(0, lastLower - lastUpper);
-            if (lower < upper) lower = upper + gap;
-            return new int[] { upper, lower };
-        }
-
-        /**
-         * A hold that sits on the screen edge while the source has moved on is
-         * not a stable end. Follow the source. A far reading that is not on the
-         * edge stays held, so one bad sample still does not teleport the block.
-         */
-        static int releaseEdge(int held, int source, int edgeTop, int edgeBottom) {
-            if (edgeBottom <= edgeTop) return held;
-            // A block cut by the composer sits a line or two above the clip, not on the pixel.
-            boolean atEdge = held <= edgeTop + 80 || held >= edgeBottom - 80;
-            if (atEdge && Math.abs(source - held) > MAX_CONTAINER_STEP_PX) return source;
-            return held;
-        }
-
-        static int middle(int upper, int lower, int lastUpper, int lastLower, int lastMiddle) {
-            int span = lastLower - lastUpper;
-            if (span <= 0 || lower <= upper) return upper;
-            float fraction = (lastMiddle - lastUpper) / (float) span;
-            if (fraction < 0f) fraction = 0f;
-            else if (fraction > 1f) fraction = 1f;
-            return upper + Math.round((lower - upper) * fraction);
         }
     }
 }

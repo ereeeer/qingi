@@ -2819,7 +2819,8 @@ public final class ReadingService extends AccessibilityService
             }
         }
         frame.addAll(imageText);
-        overlay.update(frame, viewport, from, to, online, SettingsStore.fontScale(this),
+        overlay.update(frame, viewport, to, text -> translator.get(from, to, online, text),
+                SettingsStore.fontScale(this),
                 SettingsStore.compare(this), protectedAreas, accessibleTextAreas, blockingWindows, moving,
                 region -> region.fromImage ? Long.MAX_VALUE : ready.getOrDefault(region, 0L));
         if (retryPlacement) {

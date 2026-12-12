@@ -32,6 +32,8 @@ final class VisualTrail {
         count++;
     }
 
+    long latestAt() { return count == 0 ? 0 : time[count - 1]; }
+
     boolean fresh(long now) { return count > 1 && ScrollFollow.current(time[count-1], now, 55); }
 
     static final int UNTRACKED = Integer.MIN_VALUE;
