@@ -63,17 +63,19 @@ final class DiagnosticsRecorder {
     private final AtomicLong maxDraw = new AtomicLong();
     private final LongAdder stale = new LongAdder(), evicted = new LongAdder();
     private final LongAdder screenFrames = new LongAdder(), screenHints = new LongAdder();
-    private final Timing drawTime = new Timing(), redrawIntervalTime = new Timing();
-    private final Timing scanTime = new Timing(), layoutTime = new Timing(), ocrTime = new Timing();
+    private final Distribution drawTime = new Distribution(), redrawIntervalTime = new Distribution();
+    private final Distribution scanTime = new Distribution(), layoutTime = new Distribution(), ocrTime = new Distribution();
     private final LongAdder appliedDraws = new LongAdder(), failedDraws = new LongAdder(), skippedDraws = new LongAdder();
     private final LongAdder waitingDraws = new LongAdder(), clippedDraws = new LongAdder(), relocations = new LongAdder();
-    private final LongAdder alignmentSamples = new LongAdder(), alignmentMisses = new LongAdder();
-    private final LongAdder alignmentErrorY = new LongAdder(), alignmentErrorX = new LongAdder();
-    private final AtomicLong worstAlignmentY = new AtomicLong(), worstAlignmentX = new AtomicLong();
+    private final Distribution alignmentY = new Distribution();
+    private final LongAdder alignmentMisses = new LongAdder(), alignmentErrorX = new LongAdder();
+    private final AtomicLong worstAlignmentX = new AtomicLong();
+    private final LongAdder sameNodePairs = new LongAdder(), movedOnSameNode = new LongAdder();
+    private final AtomicLong worstSameNodeMove = new AtomicLong();
     private final LongAdder jankBursts = new LongAdder();
     private final AtomicLong worstSlowStreak = new AtomicLong();
     private final JankWindow jank = new JankWindow();
-    private final Timing paragraphBatchTime = new Timing();
+    private final Distribution paragraphBatchTime = new Distribution();
     private final LongAdder usableBatches = new LongAdder(), paragraphBatchRows = new LongAdder();
     private final LongAdder segments = new LongAdder(), cacheHits = new LongAdder(), languageSkips = new LongAdder();
     private final LongAdder errorSumMilliPx = new LongAdder(), errorSamples = new LongAdder();
@@ -81,8 +83,8 @@ final class DiagnosticsRecorder {
     private final LongAdder scrollSnapshotFallbacks = new LongAdder();
     private final LongAdder placementChecks = new LongAdder(), placementDistance = new LongAdder();
     private final AtomicLong maxPlacementDistance = new AtomicLong();
-    private final Timing[] pipelineTimes = timings(PIPELINES.length);
-    private final Timing[] engineTimes = timings(ENGINES.length);
+    private final Distribution[] pipelineTimes = timings(PIPELINES.length);
+    private final Distribution[] engineTimes = timings(ENGINES.length);
     private final LongAdder[] engineOutcomes = counters(ENGINES.length * OUTCOMES.length);
     private final LongAdder[] engineModeOutcomes = counters(MODES.length * ENGINES.length * OUTCOMES.length);
     private final java.util.concurrent.ConcurrentHashMap<Integer, LongAdder> providerFailureCounts =
@@ -106,22 +108,22 @@ final class DiagnosticsRecorder {
         return counters;
     }
 
-    private static Timing[] timings(int count) {
-        Timing[] timings = new Timing[count];
-        for (int i = 0; i < count; i++) timings[i] = new Timing();
+    private static Distribution[] timings(int count) {
+        Distribution[] timings = new Distribution[count];
+        for (int i = 0; i < count; i++) timings[i] = new Distribution();
         return timings;
     }
 
-    private static final class Timing {
+    private static final class Distribution {
         final LongAdder count = new LongAdder();
-        final LongAdder totalUs = new LongAdder();
-        final AtomicLong maxUs = new AtomicLong();
+        final LongAdder total = new LongAdder();
+        final AtomicLong peak = new AtomicLong();
         // Bounded logarithmic histogram with four subdivisions per octave.
         final java.util.concurrent.atomic.AtomicLongArray histogram = new java.util.concurrent.atomic.AtomicLongArray(256);
-        static int bucket(long us) {
-            if (us <= 3) return (int) Math.max(0, us);
-            int power = 63 - Long.numberOfLeadingZeros(us);
-            return power * 4 + (int) ((us >>> (power - 2)) & 3);
+        static int bucket(long value) {
+            if (value <= 3) return (int) Math.max(0, value);
+            int power = 63 - Long.numberOfLeadingZeros(value);
+            return power * 4 + (int) ((value >>> (power - 2)) & 3);
         }
         static long upper(int bucket) {
             if (bucket < 8) return Math.min(bucket, 3);
@@ -132,16 +134,16 @@ final class DiagnosticsRecorder {
             long rank = Math.max(1, (long) Math.ceil(samples * (percent / 100.0)));
             for (int i = 0; i < histogram.length(); i++) {
                 rank -= histogram.get(i);
-                if (rank <= 0) return Math.min(maxUs.get(), upper(i));
+                if (rank <= 0) return Math.min(peak.get(), upper(i));
             }
-            return maxUs.get();
+            return peak.get();
         }
 
-        void add(long elapsedUs) {
-            if (elapsedUs < 0) return;
-            histogram.incrementAndGet(bucket(elapsedUs));
-            totalUs.add(elapsedUs);
-            maximum(maxUs, elapsedUs);
+        void add(long value) {
+            if (value < 0) return;
+            histogram.incrementAndGet(bucket(value));
+            total.add(value);
+            maximum(peak, value);
             count.increment();
         }
     }
@@ -302,13 +304,18 @@ final class DiagnosticsRecorder {
 
     void alignmentMissing() { alignmentMisses.increment(); }
 
+    void sameNodePosition(long drawDeltaY) {
+        sameNodePairs.increment();
+        long distance = Math.abs(drawDeltaY);
+        if (distance > 2) movedOnSameNode.increment();
+        maximum(worstSameNodeMove, distance);
+    }
+
     void alignment(long frame, long block, int dx, int dy, long drawnMask, long target, long ageUs,
                    long readUs, int targetCoveredPermille, boolean moving) {
         if (moving) {
-            alignmentSamples.increment();
-            alignmentErrorY.add(Math.abs((long) dy));
+            alignmentY.add(Math.abs((long) dy));
             alignmentErrorX.add(Math.abs((long) dx));
-            maximum(worstAlignmentY, Math.abs((long) dy));
             maximum(worstAlignmentX, Math.abs((long) dx));
         }
         append(ALIGN, frame, block, dx, dy, drawnMask, target, ageUs, readUs, targetCoveredPermille);
@@ -501,13 +508,17 @@ final class DiagnosticsRecorder {
         line(out, "cacheHits=" + hits + " submittedSegments=" + inputs + " cacheHitPct="
                 + (inputs == 0 ? "-" : String.valueOf(Math.round(hits * 1000.0 / inputs) / 10.0))
                 + " skippedSameLangCount=" + languageSkips.sum());
-        long real = alignmentSamples.sum();
+        long real = alignmentY.count.sum();
         line(out, "scrollErrorSamples=" + real + " avgScrollErrorPx="
-                + (real == 0 ? "-" : decimal(Math.round(1000.0 * alignmentErrorY.sum() / real)))
-                + " maxScrollErrorPx=" + (real == 0 ? "-" : worstAlignmentY.get())
+                + (real == 0 ? "-" : decimal(Math.round(1000.0 * alignmentY.total.sum() / real)))
+                + " maxScrollErrorPx=" + (real == 0 ? "-" : alignmentY.peak.get())
                 + " avgScrollErrorXPx=" + (real == 0 ? "-" : decimal(Math.round(1000.0 * alignmentErrorX.sum() / real)))
                 + " maxScrollErrorXPx=" + (real == 0 ? "-" : worstAlignmentX.get())
                 + " alignmentMissing=" + alignmentMisses.sum());
+        if (real > 0) line(out, "scrollErrorYPx p50=" + alignmentY.percentile(50, real)
+                + " p90=" + alignmentY.percentile(90, real) + " p99=" + alignmentY.percentile(99, real));
+        line(out, "sameNodeBoundsPairs=" + sameNodePairs.sum() + " drawMoveOver2px=" + movedOnSameNode.sum()
+                + " maxDrawMovePx=" + worstSameNodeMove.get());
         line(out, "predictionErrorSamples=" + errors + " avgPredictionErrorPx="
                 + (errors == 0 ? "-" : decimal(Math.round((double) errorSumMilliPx.sum() / errors)))
                 + " maxPredictionErrorPx=" + (errors == 0 ? "-" : decimal(maxError.get())));
@@ -530,19 +541,19 @@ final class DiagnosticsRecorder {
         long batches = paragraphBatchTime.count.sum();
         line(out, "paragraphBatchReads=" + batches + " usable=" + usableBatches.sum()
                 + " matchedNodes=" + paragraphBatchRows.sum() + " avgMs="
-                + (batches == 0 ? "-" : decimal(paragraphBatchTime.totalUs.sum() / batches)));
+                + (batches == 0 ? "-" : decimal(paragraphBatchTime.total.sum() / batches)));
         line(out, "nodePlacementChecks=" + checked + " avgTopCorrectionPx="
                 + (checked == 0 ? "-" : decimal(Math.round(1000.0 * placementDistance.sum() / checked)))
                 + " maxTopCorrectionPx=" + (checked == 0 ? "-" : maxPlacementDistance.get()));
         for (Pipeline stage : PIPELINES) {
-            Timing timing = pipelineTimes[stage.ordinal()];
+            Distribution timing = pipelineTimes[stage.ordinal()];
             long samples = timing.count.sum();
             if (samples > 0) line(out, timingSummary("pipeline=" + stage, timing, samples)
                     + " p95Ms=" + decimal(timing.percentile(95, samples)));
         }
         for (Engine engine : ENGINES) {
             int index = engine.ordinal() * OUTCOMES.length;
-            Timing timing = engineTimes[engine.ordinal()];
+            Distribution timing = engineTimes[engine.ordinal()];
             long samples = timing.count.sum();
             if (samples == 0 && engineOutcomes[index + Outcome.FALLBACK_STARTED.ordinal()].sum() == 0) continue;
             StringBuilder stats = new StringBuilder(samples == 0 ? "engine=" + engine + " samples=0"
@@ -585,6 +596,7 @@ final class DiagnosticsRecorder {
         line(out, "allocWarning signals repeated short draw gaps or queued layout work.");
         line(out, "B/A: canvas execution and geometric clip bounds, not pixel inspection or compositor presentation. Application counts are per overlay draw or candidate, not unique strings.");
         line(out, "Q: recent preceding canvas draw vs independently refreshed, unclipped accessibility node. May include motion between timestamps; age and IPC latency are recorded. No prediction is used as truth.");
+        line(out, "sameNodeBoundsPairs compares neighboring motion samples for one block within 50 ms when its node bounds matched. Draw movement includes corrections.");
         line(out, "J: estimated bursts from overlay redraws, not system frame timeline. Percentiles are bounded-histogram estimates.");
         line(out, "Events capped at ring capacity. Aggregate counters cover the app process.");
         for (int row = 0; row < count; row++) writeEvent(out, snapshot, row * WIDTH);
@@ -602,14 +614,14 @@ final class DiagnosticsRecorder {
         }
     }
 
-    private static void timingIfPresent(Writer out, String label, Timing timing) throws IOException {
+    private static void timingIfPresent(Writer out, String label, Distribution timing) throws IOException {
         long count = timing.count.sum();
         if (count > 0) line(out, timingSummary(label, timing, count));
     }
 
-    private static String timingSummary(String label, Timing timing, long samples) {
-        return label + " samples=" + samples + " avgMs=" + decimal(timing.totalUs.sum() / samples)
-                + " maxMs=" + decimal(timing.maxUs.get()) + " p50Ms=" + decimal(timing.percentile(50, samples))
+    private static String timingSummary(String label, Distribution timing, long samples) {
+        return label + " samples=" + samples + " avgMs=" + decimal(timing.total.sum() / samples)
+                + " maxMs=" + decimal(timing.peak.get()) + " p50Ms=" + decimal(timing.percentile(50, samples))
                 + " p90Ms=" + decimal(timing.percentile(90, samples)) + " p99Ms=" + decimal(timing.percentile(99, samples));
     }
 

@@ -103,7 +103,8 @@ final class ReadingOverlay extends View {
         Sample last = new Sample(), previous = new Sample();
         final ScrollMotion.Row motion = new ScrollMotion.Row();
         boolean relocation;
-        long eventAt, comparedFrame;
+        long eventAt, comparedFrame, comparedAt, comparedBounds;
+        int comparedDrawY;
         BlockState(long id) { this.id = id; }
     }
 
@@ -138,8 +139,16 @@ final class ReadingOverlay extends View {
         }
         if (state.comparedFrame == prior.frame) return;
         state.comparedFrame = prior.frame;
+        long targetBounds = packed(target);
+        if (prior.moving && state.comparedBounds == targetBounds && readStarted > state.comparedAt
+                && ScrollFollow.current(state.comparedAt, readStarted, 50)) {
+            DIAG.sameNodePosition((long) prior.y - state.comparedDrawY);
+        }
+        state.comparedAt = prior.moving ? readStarted : 0;
+        state.comparedBounds = targetBounds;
+        state.comparedDrawY = prior.y;
         DIAG.alignment(prior.frame, state.id, prior.x - target.left, prior.y - target.top, prior.mask,
-                packed(target), (readReturned - prior.nanos) / 1_000L, (readReturned - readStarted) / 1_000L,
+                targetBounds, (readReturned - prior.nanos) / 1_000L, (readReturned - readStarted) / 1_000L,
                 (prior.flags & 4) != 0 ? -1 : coverPermille(prior.mask, target), prior.moving);
     }
 

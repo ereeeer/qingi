@@ -221,6 +221,47 @@ public class ScrollMotionTest {
         assertEquals(-240, ScrollFollow.consensusDelta(new int[]{-240,-240,500},3));
     }
 
+    @Test public void sparseFlingCanRecoverBeforeTheParagraphStopsMoving() {
+        // A single coordinate from rest is ambiguous. Two fresh, same-direction
+        // positions from the sparse run (block 97) confirm the movement.
+        one(1000, 1000, 1824);
+        assertEquals(1824, one(1083, 1083, 1524));
+        assertEquals(1290, one(1183, 1183, 1290));
+        assertEquals(1191, one(1249, 1249, 1191));
+        assertEquals(1160, one(1282, 1282, 1160));
+    }
+
+    @Test public void continuingFastFlingMaySpanSeveralFramesButCannotReverseOnOneWildSample() {
+        pair(100, 100, 900, 1400);
+        pair(116, 116, 840, 1340);
+        start(176);
+        add(a, 570, 176);
+        add(b, 1340, 116);
+        motion.finish();
+        assertEquals(570, a.shown());
+        assertEquals(1070, b.shown());
+        start(236);
+        add(a, 840, 236);
+        add(b, 1340, 116);
+        motion.finish();
+        assertEquals(570, a.shown());
+        assertEquals(1070, b.shown());
+    }
+
+    @Test public void aShortDeliberateDragIsNotLostWhenItStopsWithinSixPixels() {
+        one(1000, 1000, 100);
+        one(1016, 1016, 104);
+        assertEquals(104, one(1032, 1032, 104));
+    }
+
+    @Test public void aStillAnchorAndAnIndependentlyMovingOneCannotDeadlockEachOther() {
+        pair(100, 100, 500, 900);
+        pair(116, 116, 500, 860);
+        pair(132, 132, 500, 820);
+        assertEquals(500, a.shown());
+        assertEquals(820, b.shown());
+    }
+
     @Test public void noAccumulatedDriftOverLongDragsAtDifferentRefreshRates() {
         for (int hz : new int[]{60, 90, 120, 144}) {
             for (int interval : new int[]{1, 2, 3, 4}) {

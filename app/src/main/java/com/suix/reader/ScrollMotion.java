@@ -49,13 +49,15 @@ final class ScrollMotion {
             }
             if (step == smallStep) return false;
             if (step * smallStep <= 0 || Math.abs(step) < Math.abs(smallStep)) trend = 0;
-            if (step != smallStep) trend++;
+            trend++;
             smallStep = step;
             return trend < 3;
         }
 
         void measure(int step, long at, long now, long period) {
-            long span = at - sampledAt;
+            // A confirmation after a held reading is a correction, not the
+            // start of a fresh animation over the whole disputed interval.
+            long span = observedAt > sampledAt ? 0 : at - sampledAt;
             boolean reversal = direction != 0 && Integer.signum(step) != direction;
             remainder = 0;
             // Split a step only when the display has a spare frame. The
@@ -161,10 +163,13 @@ final class ScrollMotion {
         int step = ScrollFollow.consensusDelta(page.steps, count);
         // A single verified node may travel farther than one container
         // event when the system skipped several display frames.
-        if (count == 1 && step == ScrollFollow.NO_PAGE_STEP && lastFresh.verified
-                && page.observedAt > 0 && plausible(Math.abs((long) page.steps[0]), lastFresh.at - page.observedAt))
-            step = page.steps[0];
-        if (count > 0) page.observedAt = Math.max(page.observedAt, latest);
+        if (count == 1 && step == ScrollFollow.NO_PAGE_STEP && lastFresh.verified) {
+            int jump = page.steps[0];
+            boolean continuing = Integer.signum(jump) == page.direction
+                    && plausible(Math.abs((long) jump), lastFresh.at - page.observedAt);
+            boolean confirmed = lastFresh.pendingAt > page.sampledAt && lastFresh.confirms(jump, true);
+            if (continuing || confirmed) step = jump;
+        }
         boolean disputed = step == ScrollFollow.NO_PAGE_STEP;
         boolean noise = count == 1 && !disputed && page.noise(step);
         if (noise || disputed) {
@@ -179,6 +184,7 @@ final class ScrollMotion {
             page.measure(step, at, now, framePeriod);
         }
 
+        if (count > 0) page.observedAt = Math.max(page.observedAt, latest);
         int remaining = page.remaining(now);
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);

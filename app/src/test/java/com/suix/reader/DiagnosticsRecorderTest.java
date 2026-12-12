@@ -195,6 +195,20 @@ public class DiagnosticsRecorderTest {
         return recorder;
     }
 
+    @Test public void reportsVerticalErrorDistributionAndMovementAgainstUnchangedNodes() throws IOException {
+        DiagnosticsRecorder recorder = new DiagnosticsRecorder(2);
+        for (int i = 1; i <= 100; i++) {
+            int y = i <= 50 ? 0 : i <= 90 ? -3 : 120;
+            recorder.alignment(i, 1, 0, y, 0, 0, 2000, 1000, -1, true);
+        }
+        recorder.sameNodePosition(0);
+        recorder.sameNodePosition(2);
+        recorder.sameNodePosition(-17);
+        String report = write(recorder);
+        assertTrue(report.contains("scrollErrorYPx p50=0 p90=3 p99=120"));
+        assertTrue(report.contains("sameNodeBoundsPairs=3 drawMoveOver2px=1 maxDrawMovePx=17"));
+    }
+
     @Test public void reportsPreviousCanvasDrawVsIndependentNodeAndExcludesStationaryError() throws IOException {
         DiagnosticsRecorder recorder = new DiagnosticsRecorder(12);
         long mask = packedRect(10, -4, 120, 51);
