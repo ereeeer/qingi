@@ -14,8 +14,8 @@ android {
         applicationId 'com.suix.reader'
         minSdk 26
         targetSdk 35
-        versionCode 65
-        versionName '2.53-lite'
+        versionCode 66
+        versionName '2.54-lite'
         if (providers.gradleProperty("phoneApk").isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
         }

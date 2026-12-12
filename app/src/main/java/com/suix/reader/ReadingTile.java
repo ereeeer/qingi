@@ -15,9 +15,9 @@ public final class ReadingTile extends TileService {
     @android.annotation.SuppressLint("StartActivityAndCollapseDeprecated")
     @Override public void onClick() {
         super.onClick();
-        if (SettingsStore.granted(this)) {
-            SettingsStore.prefs(this).edit()
-                    .putBoolean(SettingsStore.ACTIVE, !SettingsStore.active(this)).apply();
+        if (SettingsStore.granted(this)
+                && (!SettingsStore.firstActivation(this) || !SettingsStore.online(this))) {
+            SettingsStore.setActive(this, !SettingsStore.active(this));
             refreshTile();
             return;
         }

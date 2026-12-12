@@ -61,8 +61,12 @@ final class FloatingControl {
             }
         });
         button.setOnClickListener(view -> {
+            if (SettingsStore.firstActivation(context) && SettingsStore.online(context)) {
+                open("");
+                return;
+            }
             boolean active = SettingsStore.active(context);
-            SettingsStore.prefs(context).edit().putBoolean(SettingsStore.ACTIVE, !active).apply();
+            SettingsStore.setActive(context, !active);
             paint();
         });
         button.setOnLongClickListener(view -> {

@@ -463,7 +463,8 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
                     : modelErrorLabel(engine.modelError(source, target)) + "。可在翻译设置中重试。";
             default -> online ? "切换到其他应用即可开始在线翻译。"
                     : "正在准备设备端翻译模型，请保持网络连接。";
-        } : granted ? "开启后，切换到常用应用即可在原位阅读译文。"
+        } : online ? "开启并授权后即可在线翻译，无需填写密钥。"
+                : granted ? "开启后，切换到常用应用即可在原位阅读译文。"
                 : "开启伴随翻译并授权一次，即可在正在使用的应用上翻译。");
         action.setContentDescription(action.getText() + (granted ? "" : "，需要开启无障碍服务"));
         sourceValue.setText(online ? "自动识别  ›" : SettingsStore.name(source) + "  ›");
@@ -506,7 +507,10 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
             Toast.makeText(this, "开启无障碍后，请返回再点屏幕共享", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (!SettingsStore.active(this)) toggleReading();
+        if (!SettingsStore.active(this)) {
+            toggleReading();
+            if (!SettingsStore.active(this)) return;
+        }
         try {
             startActivityForResult(getSystemService(android.media.projection.MediaProjectionManager.class)
                     .createScreenCaptureIntent(), 43);
@@ -516,20 +520,29 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     }
 
     private void toggleReading() {
-        if (!SettingsStore.granted(this)) {
+        boolean granted = SettingsStore.granted(this);
+        boolean firstOnline = SettingsStore.firstActivation(this) && SettingsStore.online(this);
+        if (!granted || firstOnline) {
+            String explanation = granted ? "开启后即可在其他应用中阅读译文。"
+                    : "伴随翻译需要读取其他应用中可见文字的位置。请在系统设置中打开「轻译」。";
+            if (SettingsStore.online(this)) {
+                explanation += " 在线模式会把待译文字发给翻译服务，默认使用无需密钥的 MyMemory，画面识字在本机完成。";
+            } else {
+                explanation += " 图片识字在本机完成。";
+            }
             new AlertDialog.Builder(this)
-                    .setTitle("开启无障碍服务")
-                    .setMessage("伴随翻译需要读取其他应用中可见文字的位置。请在系统设置中打开「轻译」。启用图片识字时，画面也仅在本机处理。")
+                    .setTitle(granted ? "开启伴随翻译" : "开启无障碍服务")
+                    .setMessage(explanation)
                     .setNegativeButton("取消", null)
-                    .setPositiveButton("打开系统设置", (dialog, which) -> {
-                        prefs.edit().putBoolean(SettingsStore.ACTIVE, true).apply();
-                        prepareActive(false);
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                    .setPositiveButton(granted ? "开启" : "打开系统设置", (dialog, which) -> {
+                        SettingsStore.setActive(this, true);
+                        prepareActive(granted);
+                        if (!granted) startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
                     }).show();
             return;
         }
         boolean activate = !SettingsStore.active(this);
-        prefs.edit().putBoolean(SettingsStore.ACTIVE, activate).apply();
+        SettingsStore.setActive(this, activate);
         if (activate) prepareActive(true);
         sync();
     }

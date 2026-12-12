@@ -67,7 +67,23 @@ final class SettingsStore {
     }
 
     static boolean online(Context context) {
-        return prefs(context).getBoolean(ONLINE, false);
+        return online(prefs(context));
+    }
+
+    static boolean online(SharedPreferences prefs) {
+        // Older installations started offline unless they explicitly chose online.
+        return prefs.getBoolean(ONLINE, !prefs.contains(ACTIVE));
+    }
+
+    static boolean firstActivation(Context context) {
+        return !prefs(context).contains(ACTIVE);
+    }
+
+    static void setActive(Context context, boolean active) {
+        SharedPreferences prefs = prefs(context);
+        SharedPreferences.Editor edit = prefs.edit().putBoolean(ACTIVE, active);
+        if (!prefs.contains(ONLINE)) edit.putBoolean(ONLINE, online(prefs));
+        edit.apply();
     }
 
     static float bodyTextSp(int percent) { return 14f * percent / 100f; }
