@@ -773,6 +773,8 @@ final class ReadingOverlay extends View {
         // exactly once, then clip the resulting position, including at screen edges.
         if (moving) {
             motion.finish();
+            if (motion.flingPages() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLING_PAIR_RECOVERY, motion.flingPages());
             if (motion.recoveredPages() > 0)
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.NODE_TRACK_RECOVERY, motion.recoveredPages());
         }

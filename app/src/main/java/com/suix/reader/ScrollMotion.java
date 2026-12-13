@@ -13,7 +13,8 @@ final class ScrollMotion {
     static final int MAX_REMAINDER = 8;
     private final HashMap<Object, Page> pages = new HashMap<>();
     private long frame, now, framePeriod;
-    private int recoveredPages;
+    private int recoveredPages, flingPages;
+    int flingPages() { return flingPages; }
     int recoveredPages() { return recoveredPages; }
 
     static final class Row {
@@ -66,7 +67,7 @@ final class ScrollMotion {
     private static final class Page {
         final ArrayList<Row> rows = new ArrayList<>();
         int[] steps = new int[8];
-        long sampledAt, observedAt, remainderAt, duration, recoveredAt;
+        long sampledAt, observedAt, remainderAt, duration, recoveredAt, flingAt;
         int remainder, direction, smallStep, trend;
 
         void resetTiming() {
@@ -126,7 +127,7 @@ final class ScrollMotion {
 
     void begin(long nanos, int hz) {
         frame++;
-        recoveredPages = 0;
+        recoveredPages = flingPages = 0;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
         if (nanos < now) clear();
         // A slow draw is not a new gesture. The service explicitly ends
@@ -191,6 +192,52 @@ final class ScrollMotion {
         }
     }
 
+    // Fast flings can return one different node per refresh. Their gaps
+    // are relative to the same unmoved page, but measured at different
+    // times. Accept only corroborated progress, never project a velocity.
+    private boolean recoverFling(Page page, int planned) {
+        if (page.rows.size() < 2) return false;
+        Row newest = null;
+        for (Row row : page.rows) {
+            if (!row.joining && row.originalAt > row.consumedAt && row.originalAt > page.sampledAt
+                    && ScrollFollow.current(row.originalAt, now, 32)
+                    && (newest == null || row.originalAt > newest.originalAt)) newest = row;
+        }
+        if (newest == null) return false;
+        long at = newest.originalAt;
+        long gap = (long)newest.originalY - newest.target;
+        long distance = Math.abs(gap);
+        if (distance <= ScrollFollow.MAX_CONTAINER_STEP_PX || distance > Integer.MAX_VALUE) return false;
+        if (planned != ScrollFollow.NO_PAGE_STEP && planned != 0) return false;
+        // After two rows establish the fling, the next node may be a
+        // third paragraph. Only continue from the last accepted position.
+        boolean confirmed = page.flingAt == page.sampledAt
+                && ScrollFollow.current(page.flingAt, at, 76)
+                && Long.signum(gap) == page.direction
+                && distance * MS <= 16 * (at - page.flingAt) + 32 * MS;
+        for (Row row : page.rows) {
+            if (row.joining) continue;
+            if (row.fresh && row.verified && row.at >= at
+                    && Math.abs((long)row.measured - row.target - gap) > 8) return false;
+            if (row == newest || row.originalAt <= page.sampledAt
+                    || !ScrollFollow.current(row.originalAt, at, 76)) continue;
+            long earlier = (long)row.originalY - row.target;
+            long progress = distance - Math.abs(earlier);
+            // Allow 16 px/ms for a fling on a high-density screen, plus
+            // the sampling uncertainty within one node refresh.
+            if (Long.signum(earlier) != Long.signum(gap) || progress < -8
+                    || progress * MS > 16 * (at - row.originalAt) + 32 * MS) return false;
+            if (Math.abs(earlier) > ScrollFollow.MAX_CONTAINER_STEP_PX) confirmed = true;
+        }
+        if (!confirmed) return false;
+        for (Row row : page.rows) row.consumedAt = Math.max(row.consumedAt, at);
+        newest.lastVote = at;
+        applyRecovery(page, (int)gap, at);
+        page.flingAt = at;
+        flingPages++;
+        return true;
+    }
+
     // When the layout stalls, let repeated full-node observations move the
     // page directly. Compare against the page target, never add a delta twice.
     private boolean recover(Page page, int planned) {
@@ -226,6 +273,11 @@ final class ScrollMotion {
             if (row.fresh && row.verified && row.at >= latest
                     && Math.abs((long)row.measured - row.target - step) > 8) return false;
         }
+        applyRecovery(page, step, latest);
+        return true;
+    }
+
+    private void applyRecovery(Page page, int step, long latest) {
         page.resetTiming();
         page.direction = Integer.signum(step);
         page.recoveredAt = step == 0 ? 0 : latest;
@@ -239,7 +291,6 @@ final class ScrollMotion {
             row.shown = row.target;
         }
         if (step != 0) recoveredPages++;
-        return true;
     }
 
     private void place(Page page) {
@@ -274,7 +325,7 @@ final class ScrollMotion {
             // Missing neighbors only follow a plausible continuing fling.
             if (continuing || confirmed && rows.size() == 1) step = jump;
         }
-        if (recover(page, step)) return;
+        if (recoverFling(page, step) || recover(page, step)) return;
         // A batch can arrive after recovery with a newer service timestamp
         // but the old geometry. Do not bounce back on a synthetic reversal.
         if (ScrollFollow.current(page.recoveredAt, now, 32) && step != ScrollFollow.NO_PAGE_STEP

@@ -113,4 +113,54 @@ public class OriginalTrackTest {
         frame(162,134,1187);
         assertEquals(1129,a.shown());
     }
+
+    @Test public void sparseFlingUsesTheNewerOfTwoDifferentNodesOnce() {
+        frame(100,100,328);
+        a.original(1553,110*MS);
+        frame(120,100,328);
+        assertEquals(328,a.shown());
+        b.original(773+1608,143*MS);
+        frame(153,100,328);
+        assertEquals(1936,a.shown());
+        assertEquals(1,motion.flingPages());
+        frame(161,100,328);
+        assertEquals(1936,a.shown());
+        assertEquals(0,motion.flingPages());
+        a.original(328+2035,210*MS);
+        frame(220,100,328);
+        assertEquals(2363,a.shown());
+        b.original(773+1608,230*MS);
+        frame(235,100,328);
+        assertEquals(2363,a.shown());
+    }
+
+    @Test public void fastUpwardMovementCanAlsoBeCorroborated() {
+        frame(100,100,2000);
+        b.original(2100,112*MS);
+        frame(119,100,2000);
+        a.original(1350,145*MS);
+        frame(154,100,2000);
+        assertEquals(1350,a.shown());
+    }
+
+    @Test public void disagreementImpossibleSpeedAndExpiredReadCannotMovePage() {
+        for (int[] sample : new int[][]{{-360,143},{900,114},{360,200},{190,143}}) {
+            motion.clear();
+            frame(100,100,700);
+            a.original(1000,110*MS);
+            frame(111,100,700);
+            b.original(1145+sample[0],sample[1]*MS);
+            frame(sample[1]+2,100,700);
+            assertEquals(700,a.shown());
+        }
+    }
+
+    @Test public void twoReadingsOfOneDisplacedNodeCannotPullNeighbors() {
+        frame(100,100,700);
+        a.original(1200,110*MS);
+        frame(112,100,700);
+        a.original(1510,143*MS);
+        frame(148,100,700);
+        assertEquals(700,a.shown());
+    }
 }

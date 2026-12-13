@@ -64,7 +64,7 @@ public class ReadingOverlayMotionTest {
         view.draw(canvas);
         int[] result = {-1, -1, -1, -1};
         for (int i = 0; i < 2; i++) {
-            int y = 140 + i * 500;
+            int y = 140 + i * 500 + Math.max(0, offset);
             pixels.getPixels(scan, 0, 700, 100, y, 700, 340);
             for (int j = 0; j < scan.length; j++) {
                 if (Color.alpha(scan[j]) == 0) continue;
@@ -146,6 +146,19 @@ public class ReadingOverlayMotionTest {
             });
             for (int i = 0; i < slow.length; i++)
                 assertEquals("slow drag " + i, -48, slow[i] - baseline[i]);
+
+            SystemClock.sleep(60);
+            int[] fast = nextFrame(() -> {
+                long now = SystemClock.elapsedRealtimeNanos();
+                view.trackOriginal(row(1, 0), row(1, 128).bounds, screen,
+                        now - 24_000_000L, now - 22_000_000L);
+                view.trackOriginal(row(2, 0), row(2, 170).bounds, screen,
+                        now - 3_000_000L, now - 1_000_000L);
+                return draw(170, false, false);
+            });
+            for (int i = 0; i < fast.length; i++)
+                assertEquals("fast pair " + i, 170, fast[i] - baseline[i]);
+            assertArrayEquals(fast, nextFrame(() -> draw(170, false, false)));
         } finally {
             device.runOnMainSync(() -> view.release());
             pixels.recycle();
