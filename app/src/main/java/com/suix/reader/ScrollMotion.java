@@ -19,6 +19,8 @@ final class ScrollMotion {
         viewportTop = top;
     }
     private int recoveredPages, flingPages, relayPages;
+    private int staggeredPages;
+    int staggeredPages() { return staggeredPages; }
     int relayPages() { return relayPages; }
     int flingPages() { return flingPages; }
     int recoveredPages() { return recoveredPages; }
@@ -42,6 +44,8 @@ final class ScrollMotion {
         private long directAt;
         private int directY;
 
+        long originY() { return page == null ? Long.MIN_VALUE : page.axis.originY(); }
+        long contentY() { return contentY; }
         int shown() { return shown; }
 
         // These observations are taken before container reconciliation.
@@ -145,7 +149,7 @@ final class ScrollMotion {
 
     void begin(long nanos, int hz) {
         frame++;
-        recoveredPages = flingPages = relayPages = 0;
+        recoveredPages = flingPages = relayPages = staggeredPages = 0;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
         if (nanos < now) clear();
         // A slow draw is not a new gesture. The service explicitly ends
@@ -276,14 +280,16 @@ final class ScrollMotion {
         long at = newest.originalAt;
         long gap = (long)newest.originalY - newest.target;
         long distance = Math.abs(gap);
-        if (distance <= ScrollFollow.MAX_CONTAINER_STEP_PX || distance > Integer.MAX_VALUE) return false;
+        if (distance < 48 || distance > Integer.MAX_VALUE) return false;
+        boolean large = distance > ScrollFollow.MAX_CONTAINER_STEP_PX;
         if (planned != ScrollFollow.NO_PAGE_STEP && planned != 0) return false;
         // After two rows establish the fling, the next node may be a
         // third paragraph. Only continue from the last accepted position.
-        boolean confirmed = page.flingAt == page.sampledAt
+        boolean confirmed = large && page.flingAt == page.sampledAt
                 && ScrollFollow.current(page.flingAt, at, 76)
                 && Long.signum(gap) == page.direction
                 && distance * MS <= 16 * (at - page.flingAt) + 32 * MS;
+        boolean staggered = false;
         for (Row row : page.rows) {
             if (row.joining) continue;
             if (row.fresh && row.verified && row.at >= at
@@ -296,14 +302,25 @@ final class ScrollMotion {
             // the sampling uncertainty within one node refresh.
             if (Long.signum(earlier) != Long.signum(gap) || progress < -8
                     || progress * MS > 16 * (at - row.originalAt) + 32 * MS) return false;
-            if (Math.abs(earlier) > ScrollFollow.MAX_CONTAINER_STEP_PX) confirmed = true;
+            if (large && Math.abs(earlier) > ScrollFollow.MAX_CONTAINER_STEP_PX) confirmed = true;
+            // Different nodes may arrive one IPC batch apart. Confirm the
+            // page before an isolated repair stretches the paragraph gap.
+            long elapsed = at - row.originalAt;
+            if (elapsed >= 10 * MS && elapsed <= 60 * MS && Math.abs(earlier) >= 48
+                    && progress >= 0 && progress * MS <= 6 * elapsed + 8 * MS) staggered = true;
         }
-        if (!confirmed) return false;
+        if (!confirmed && !staggered) return false;
         for (Row row : page.rows) row.consumedAt = Math.max(row.consumedAt, at);
         newest.lastVote = at;
         applyRecovery(page, (int)gap, at);
-        page.flingAt = at;
-        flingPages++;
+        if (confirmed) {
+            page.flingAt = at;
+            flingPages++;
+        } else {
+            page.pairAt = page.relayAt = at;
+            page.pairDirection = Long.signum(gap);
+            staggeredPages++;
+        }
         return true;
     }
 

@@ -175,6 +175,11 @@ public class ReadingOverlayMotionTest {
             for (int i = 0; i < optical.length; i++)
                 assertEquals("optical witness " + i, 140, optical[i] - baseline[i]);
             assertArrayEquals(optical, nextFrame(() -> draw(140, false, false)));
+            java.io.StringWriter report = new java.io.StringWriter();
+            DiagnosticsRecorder.INSTANCE.writeReport(report, android.os.Build.VERSION.SDK_INT);
+            assertTrue(report.toString().contains("|overlayRect=0,0,900,1300|viewportRect=0,0,900,1300|container=42"));
+            assertTrue(report.toString().contains("|targetYPx=470|drawMinusTargetPx=0"));
+            assertTrue(report.toString().contains("|targetYPx=970|drawMinusTargetPx=0"));
         } finally {
             device.runOnMainSync(() -> view.release());
             pixels.recycle();

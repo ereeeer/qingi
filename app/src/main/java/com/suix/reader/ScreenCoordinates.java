@@ -22,6 +22,8 @@ final class ScreenCoordinates {
         return true;
     }
 
+    long overlayRect() { return DiagnosticsRecorder.packedRect(x, y, x + width, y + height); }
+    long viewportRect() { return DiagnosticsRecorder.packedRect(left, top, right, bottom); }
     int localX(int screenX) { return screenX - x; }
     int localY(int screenY) { return screenY - y; }
     int left() { return left; }
@@ -34,6 +36,7 @@ final class ScreenCoordinates {
     static final class Axis {
         private long origin;
         Axis(int top) { origin = top; }
+        long originY() { return origin; }
         void move(int dy) { origin += dy; }
         long contentY(int screenY) { return screenY - origin; }
         int screenY(long contentY) { return (int)(origin + contentY); }

@@ -792,6 +792,8 @@ final class ReadingOverlay extends View {
         // exactly once, then clip the resulting position, including at screen edges.
         if (moving) {
             motion.finish();
+            if (motion.staggeredPages() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.STAGGERED_PAIR, motion.staggeredPages());
             if (motion.relayPages() > 0)
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.PAGE_RELAY, motion.relayPages());
             if (motion.flingPages() > 0)
@@ -1509,7 +1511,11 @@ final class ReadingOverlay extends View {
         if (state.relocation) frameCorrected++;
         if (frameApplied == 1 || state.relocation || last.mask != patch.mask || last.text != text || last.flags != flags
                 || drawSampleNanos - state.eventAt > 250_000_000L) {
-            DIAG.drawnBlock(frameId, state.id, patch.region.bounds.top, delta, patch.mask, text, flags);
+            ScrollMotion.Row row = moving && !patch.region.fromImage ? state.motion : null;
+            DIAG.positionedBlock(frameId, state.id, patch.region.bounds.top, delta, patch.mask, text, flags,
+                    row == null ? Long.MIN_VALUE : row.originY(), row == null ? 0 : row.contentY(),
+                    coordinates.overlayRect(), coordinates.viewportRect(), patch.region.group,
+                    patch.region.clip == null ? 0 : packed(patch.region.clip));
             state.eventAt = drawSampleNanos;
         }
         state.relocation = false;

@@ -9,7 +9,7 @@ import java.util.concurrent.locks.ReentrantLock;
 /** Numeric-only, bounded, in-process runtime diagnostics. Producers never wait for an export. */
 final class DiagnosticsRecorder {
     static final long UNKNOWN = -1;
-    private static final int WIDTH = 11;
+    private static final int WIDTH = 15;
     private static final int FRAME = 1, PIPELINE = 2, SCROLL = 3, OVERLAY = 4, TRANSLATE = 5, WINDOW = 6,
             SCROLL_GEOMETRY = 7, MODEL_DOWNLOAD = 8, DRAW_BLOCK = 9, DRAW_APPLY = 10, ALIGN = 11, JANK = 12, OCR = 13, RENDER_ISSUE = 14;
     private static final String[] BUCKET_NAMES = {"LE_8_333_MS", "LE_16_667_MS", "LE_33_333_MS", "GT_33_333_MS", "UNKNOWN"};
@@ -34,7 +34,7 @@ final class DiagnosticsRecorder {
         SETTLE_FRAME, STALE_GEOMETRY_DISCARDED, WINDOW_BLOCKED, STALE_RETRY_ONCE, OCR_MOTION_EVICTED,
         FAST_COORDINATE_MOVE, AHEAD_STARTED, AHEAD_READY, AHEAD_HIT, AHEAD_TREE_VISITED,
         AHEAD_TREE_TEXT, AHEAD_TREE_FILTERED, AHEAD_TREE_NO_POSITION, AHEAD_TREE_INHERITED,
-        AHEAD_TREE_ACCEPTED, AHEAD_QUEUE_ACCEPTED, AHEAD_WAITING_SLOT, WIDER_COLUMN, HORIZONTAL_COLUMN_HELD, MASK_LANE_EXTENDED, GLYPH_TOP_ALIGNED, BLANK_MASK_AVOIDED, VISIBLE_TAIL_ANCHORED, ONE_LINE_PARAGRAPH_GAP, READING_END_ALIGNED, CROSS_PARAGRAPH_JUMP_BLOCKED, WRAP_HELD, VISUAL_SEEDED, VISUAL_MATCHED, VISUAL_APPLIED, VISUAL_EXPIRED, VISUAL_IDLE_CAPTURE, VISUAL_MOTION_CAPTURE, VISUAL_SOURCE_CLIPPED, VISUAL_SOURCE_COMPLETE, DIRECT_TRANSIENT_MISS, DIRECT_RECOVERED, DIRECT_DRAW_FOLLOW, FLOW_SOURCE_VERIFIED, FLOW_STEP_ACCEPTED, FLOW_DRAW_FOLLOW, FLOW_ELIGIBLE_BLOCKS, AHEAD_TREE_ORDERED, FLOW_OPENCV_AGREE, FLOW_OPENCV_FALLBACK, FLOW_OPENCV_DISAGREE, CLIP_VIEWPORT, CLIP_LAYOUT_HEIGHT, CLIP_LAYOUT_WIDTH, CLIP_OBSTRUCTION, FLOW_NO_TRUSTED_ROI, FLOW_REFERENCE_NATIVE, FLOW_REFERENCE_READY, FLOW_REFERENCE_GEOMETRY_REJECTED, FLOW_FRAME_NO_REFERENCE, FLOW_FRAME_BAD_CLOCK, FLOW_FRAME_SIZE_MISMATCH, FLOW_FINGERPRINT_MISMATCH, STATIONARY_ANCHOR_RENEWED, NEIGHBOR_POSITION_CONFLICT, PRIORITY_ANCHOR_READ, FLOW_BOOTSTRAP_REQUEST, FLOW_BOOTSTRAP_READY, FLOW_BOOTSTRAP_CAPTURE_FAILED, FLOW_BOOTSTRAP_BUFFER_MATCH, ANCHOR_RATE_REDUCED, MEMORY_CIRCUIT_OPEN, MLKIT_FIRST_USED, NODE_TRACK_RECOVERY, FLING_PAIR_RECOVERY, PAGE_RELAY, FLOW_SHIFT_MATCH, FLOW_WITNESS_TARGET, FLOW_GATE_REJECTED, FLOW_LAYOUT_NEWER, FLOW_TIME_GAP }
+        AHEAD_TREE_ACCEPTED, AHEAD_QUEUE_ACCEPTED, AHEAD_WAITING_SLOT, WIDER_COLUMN, HORIZONTAL_COLUMN_HELD, MASK_LANE_EXTENDED, GLYPH_TOP_ALIGNED, BLANK_MASK_AVOIDED, VISIBLE_TAIL_ANCHORED, ONE_LINE_PARAGRAPH_GAP, READING_END_ALIGNED, CROSS_PARAGRAPH_JUMP_BLOCKED, WRAP_HELD, VISUAL_SEEDED, VISUAL_MATCHED, VISUAL_APPLIED, VISUAL_EXPIRED, VISUAL_IDLE_CAPTURE, VISUAL_MOTION_CAPTURE, VISUAL_SOURCE_CLIPPED, VISUAL_SOURCE_COMPLETE, DIRECT_TRANSIENT_MISS, DIRECT_RECOVERED, DIRECT_DRAW_FOLLOW, FLOW_SOURCE_VERIFIED, FLOW_STEP_ACCEPTED, FLOW_DRAW_FOLLOW, FLOW_ELIGIBLE_BLOCKS, AHEAD_TREE_ORDERED, FLOW_OPENCV_AGREE, FLOW_OPENCV_FALLBACK, FLOW_OPENCV_DISAGREE, CLIP_VIEWPORT, CLIP_LAYOUT_HEIGHT, CLIP_LAYOUT_WIDTH, CLIP_OBSTRUCTION, FLOW_NO_TRUSTED_ROI, FLOW_REFERENCE_NATIVE, FLOW_REFERENCE_READY, FLOW_REFERENCE_GEOMETRY_REJECTED, FLOW_FRAME_NO_REFERENCE, FLOW_FRAME_BAD_CLOCK, FLOW_FRAME_SIZE_MISMATCH, FLOW_FINGERPRINT_MISMATCH, STATIONARY_ANCHOR_RENEWED, NEIGHBOR_POSITION_CONFLICT, PRIORITY_ANCHOR_READ, FLOW_BOOTSTRAP_REQUEST, FLOW_BOOTSTRAP_READY, FLOW_BOOTSTRAP_CAPTURE_FAILED, FLOW_BOOTSTRAP_BUFFER_MATCH, ANCHOR_RATE_REDUCED, MEMORY_CIRCUIT_OPEN, MLKIT_FIRST_USED, NODE_TRACK_RECOVERY, FLING_PAIR_RECOVERY, PAGE_RELAY, FLOW_SHIFT_MATCH, FLOW_WITNESS_TARGET, FLOW_GATE_REJECTED, FLOW_LAYOUT_NEWER, FLOW_TIME_GAP, STAGGERED_PAIR, SECOND_ANCHOR_PROBE }
     private final LongAdder[] renderIssues = counters(RENDER_ISSUES.length);
     enum Phase { IDLE, DRAG, FLING, UNKNOWN }
     enum Mode { OFFLINE, ONLINE, AZURE }
@@ -287,6 +287,12 @@ final class DiagnosticsRecorder {
         maxPlacementDistance.accumulateAndGet(distance, Math::max);
     }
 
+    void positionedBlock(long frame, long block, int y, long deltaY, long mask, long text, int flags,
+                         long originY, long contentY, long overlay, long viewport, int group, long clip) {
+        append(DRAW_BLOCK, frame, block, y, deltaY, mask, text, flags, originY, contentY,
+                overlay, viewport, group, clip);
+    }
+
     void drawnBlock(long frame, long block, int y, long deltaY, long mask, long text, int flags) {
         append(DRAW_BLOCK, frame, block, y, deltaY, mask, text, flags, 0, 0);
     }
@@ -427,6 +433,11 @@ final class DiagnosticsRecorder {
     }
 
     private void append(int kind, long a, long b, long c, long d, long e, long f, long g, long h, long i) {
+        append(kind, a,b,c,d,e,f,g,h,i,0,0,0,0);
+    }
+
+    private void append(int kind, long a, long b, long c, long d, long e, long f, long g, long h, long i,
+                        long overlay, long viewport, long group, long clip) {
         if (!lock.tryLock()) {
             contended.increment();
             return;
@@ -444,6 +455,10 @@ final class DiagnosticsRecorder {
             ring[base + 8] = g;
             ring[base + 9] = h;
             ring[base + 10] = i;
+            ring[base + 11] = overlay;
+            ring[base + 12] = viewport;
+            ring[base + 13] = group;
+            ring[base + 14] = clip;
             next = (next + 1) % capacity;
             if (size < capacity) size++;
             else overwritten++;
@@ -595,6 +610,7 @@ final class DiagnosticsRecorder {
         line(out, "Pipeline timings belong to the named stage. '-' indicates an unavailable measure.");
         line(out, "allocWarning signals repeated short draw gaps or queued layout work.");
         line(out, "B/A: canvas execution and geometric clip bounds, not pixel inspection or compositor presentation. Application counts are per overlay draw or candidate, not unique strings.");
+        line(out, "B coordinates: screen rectangles are left,top,right,bottom in px. originYPx + contentYPx = targetYPx. drawMinusTargetPx is internal, not source error. Unbound rows have no page axis.");
         line(out, "Q: recent preceding canvas draw vs independently refreshed, unclipped accessibility node. May include motion between timestamps; age and IPC latency are recorded. No prediction is used as truth.");
         line(out, "sameNodeBoundsPairs compares neighboring motion samples for one block within 50 ms when its node bounds matched. Draw movement includes corrections.");
         line(out, "J: estimated bursts from overlay redraws, not system frame timeline. Percentiles are bounded-histogram estimates.");
@@ -651,7 +667,12 @@ final class DiagnosticsRecorder {
                     + "|compact=" + ((g & 16) != 0) + "|clipWidth=" + ((g & 32) != 0)
                     + "|clipHeight=" + ((g & 64) != 0) + "|clipByLayer=" + ((g & 128) != 0)
                     + "|clipByViewport=" + ((g & 256) != 0) + "|clipByWindow=" + ((g & 512) != 0)
-                    + "|nodeTrackRecovery=" + ((g & 1024) != 0);
+                    + "|nodeTrackRecovery=" + ((g & 1024) != 0)
+                    + (rows[index + 11] == 0 ? "" : "|overlayRect=" + rect(rows[index + 11])
+                    + "|viewportRect=" + rect(rows[index + 12]) + "|container=" + rows[index + 13]
+                    + "|containerClip=" + rect(rows[index + 14])
+                    + (h == Long.MIN_VALUE ? "|axis=unbound" : "|originYPx=" + h + "|contentYPx=" + i
+                    + "|targetYPx=" + (h + i) + "|drawMinusTargetPx=" + (c - h - i)));
             case DRAW_APPLY -> "frame=" + a + "|applied=" + b + "|failedToApply=" + c
                     + "|skipped=" + d + "|awaitingResult=" + e + "|truncated=" + f + "|relocated=" + g;
             case ALIGN -> "frame=" + a + "|block=" + b + "|deltaXPx=" + c + "|deltaYPx=" + d

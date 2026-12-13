@@ -983,9 +983,15 @@ public final class ReadingService extends AccessibilityService
         handler.postDelayed(originTick, delay);
     }
 
+    private RegionKey secondProbeAfter;
+    private long secondProbeAt;
+
     private void readGroupOrigin() {
         originScheduled = false;
         if (readingOrigin || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;
+        RegionKey skip = ScrollFollow.current(secondProbeAt, SystemClock.elapsedRealtimeNanos(), 60)
+                ? secondProbeAfter : null;
+        secondProbeAfter = null;
         TextRegion witness = null;
         int nearest = Integer.MAX_VALUE;
         boolean preferredNative = false;
@@ -993,6 +999,7 @@ public final class ReadingService extends AccessibilityService
             if (region.group == 0 || movingGroup != 0 && region.group != movingGroup || !Rect.intersects(region.bounds, region.clip)) continue;
             LiveAnchor anchor = anchors.get(RegionKey.of(region));
             if (anchor == null || anchor.node == null || anchor.pending || anchor.container == null) continue;
+            if (skip != null && (skip.group != region.group || skip.equals(RegionKey.of(region)))) continue;
             boolean nativeGroup = nativeOrigins.containsKey(region.group);
             if (!nativeGroup && (!anchor.sharedMotion || anchor.independent || !region.clip.contains(region.bounds)
                     || region.bounds.top <= region.clip.top || region.bounds.bottom >= region.clip.bottom)) continue;
@@ -1004,6 +1011,7 @@ public final class ReadingService extends AccessibilityService
             }
         }
         if (witness == null) return;
+        if (skip != null) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.SECOND_ANCHOR_PROBE, 1);
         RegionKey key = RegionKey.of(witness);
         LiveAnchor anchor = anchors.get(key);
         int epoch = windowEpoch, revision = contentRevision;
@@ -1054,6 +1062,11 @@ public final class ReadingService extends AccessibilityService
                         // A single web node must not jump the whole page. Let a normal batch
                         // validate the large movement and update individual blocks if necessary.
                         if (Math.abs(candidate.y() - origin(key.group).y()) <= ScrollFollow.LOST_PX) absolute = candidate;
+                        else if (skip == null && !current.guard.hidden() && !current.staleHidden
+                                && !visualBlocks(current, bounds.top)) {
+                            secondProbeAfter = key;
+                            secondProbeAt = startedAt;
+                        }
                     }
                     if (absolute != null) {
                         usable = true;
@@ -1064,7 +1077,10 @@ public final class ReadingService extends AccessibilityService
                 readingOrigin = false;
                 int period = ScrollFollow.probeIntervalMs(true, diagnosticDisplayHz);
                 if (usable) requestOrigin(Math.max(0, began + period - SystemClock.uptimeMillis()));
-                else if (ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) requestAnchors(0);
+                else if (secondProbeAfter != null) {
+                    requestAnchors(0);
+                    requestOrigin(0);
+                } else if (ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) requestAnchors(0);
             });
         });
     }
@@ -2892,6 +2908,7 @@ public final class ReadingService extends AccessibilityService
         batchRetryAt.clear();
         clipSampleTimes.clear();
         responsiveBatchGroup = 0;
+        secondProbeAfter = null;
         handler.removeCallbacks(originTick);
         originScheduled = false;
         movingGroup = 0;

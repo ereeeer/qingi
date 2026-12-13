@@ -294,4 +294,16 @@ public class DiagnosticsRecorderTest {
         recorder.writeReport(writer, 34);
         return writer.toString();
     }
+
+    @Test public void pageCoordinatesSurviveRingWrapWithoutLeakingToUnboundRows() throws IOException {
+        DiagnosticsRecorder d = new DiagnosticsRecorder(2);
+        long screen = packedRect(16,80,1456,3080), clip = packedRect(16,200,1440,2800);
+        d.drawnBlock(1,1,0,0,0,0,0);
+        d.positionedBlock(2,87,458,0,clip,clip,0,-112,574,screen,clip,123,clip);
+        d.positionedBlock(3,86,781,0,clip,clip,0,Long.MIN_VALUE,0,screen,clip,123,clip);
+        String report = write(d);
+        assertTrue(report.contains("overlayRect=16,80,1456,3080|viewportRect=16,200,1440,2800|container=123"));
+        assertTrue(report.contains("originYPx=-112|contentYPx=574|targetYPx=462|drawMinusTargetPx=-4"));
+        assertTrue(report.contains("containerClip=16,200,1440,2800|axis=unbound"));
+    }
 }

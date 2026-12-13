@@ -222,4 +222,43 @@ public class OriginalTrackTest {
         assertEquals(0,motion.relayPages());
         assertEquals(716,a.shown());
     }
+
+    @Test public void staggeredReadsBelowFlingThresholdPreserveTheOriginalSpacing() {
+        trio(100,100,324);
+        a.original(458,110*MS);
+        trio(120,100,324);
+        assertEquals(324,a.shown());
+        c.original(324+765+150,143*MS);
+        trio(153,100,324);
+        assertEquals(1,motion.staggeredPages());
+        assertEquals(474,a.shown());
+        assertEquals(323,b.contentY()-a.contentY());
+        assertEquals(323,b.shown()-a.shown());
+        assertEquals(a.shown(),a.originY()+a.contentY());
+        trio(162,100,324);
+        assertEquals(474,a.shown());
+    }
+
+    @Test public void staggeredPairMayCrossTheSingleStepLimit() {
+        trio(100,100,458);
+        c.original(458+765+150,110*MS);
+        trio(121,100,458);
+        a.original(725,168*MS);
+        trio(171,100,458);
+        assertEquals(725,a.shown());
+        assertEquals(1048,b.shown());
+    }
+
+    @Test public void staleOrContradictoryMediumGapsCannotStartRelay() {
+        for (int[] sample : new int[][]{{-100,143},{60,143},{150,180},{150,115}}) {
+            motion.clear();
+            trio(100,100,458);
+            a.original(558,110*MS);
+            trio(112,100,458);
+            b.original(781+sample[0],sample[1]*MS);
+            trio(sample[1]+3,100,458);
+            assertEquals(458,a.shown());
+            assertEquals(0,motion.staggeredPages());
+        }
+    }
 }
