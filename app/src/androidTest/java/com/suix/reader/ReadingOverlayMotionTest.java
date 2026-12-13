@@ -42,11 +42,13 @@ public class ReadingOverlayMotionTest {
                 .inGroup(42, screen, false).fromNode(id);
     }
 
-    private boolean prepare() {
+    private boolean prepare() throws Exception {
         long at = SystemClock.elapsedRealtimeNanos();
         view.update(List.of(row(1, 0), row(2, 0)), screen, "zh", text -> "中文段落",
                 100, false, List.of(), List.of(), List.of(), true, region -> at);
-        return view.hasTranslations();
+        java.lang.reflect.Field patches = ReadingOverlay.class.getDeclaredField("patches");
+        patches.setAccessible(true);
+        return ((List<?>) patches.get(view)).size() == 2;
     }
 
     private int[] draw(int offset, boolean move, boolean both) {

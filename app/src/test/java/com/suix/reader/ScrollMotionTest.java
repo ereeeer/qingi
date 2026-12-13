@@ -301,4 +301,40 @@ public class ScrollMotionTest {
             }
         }
     }
+
+    @Test public void staleNeighborReturningAtSameYMustNotUndoThePageStep() {
+        pair(100, 100, 1695, 1711);
+        start(108);
+        add(a, 1670, 108);
+        add(b, 1711, 100);
+        motion.finish();
+        assertEquals(1686, b.shown());
+        start(116);
+        add(a, 1670, 108);
+        add(b, 1711, 116);
+        motion.finish();
+        assertEquals(1670, a.shown());
+        assertEquals(1711, b.shown());
+    }
+
+    @Test public void isolatedRebindingCannotTeleportUnmeasuredNeighbor() {
+        pair(100, 100, 100, 800);
+        for (int t : new int[]{116, 132}) {
+            start(t);
+            add(a, 2028, t);
+            add(b, 800, 100);
+            motion.finish();
+            assertEquals(800, b.shown());
+        }
+        assertEquals(2028, a.shown());
+    }
+
+    @Test public void lateBatchDoesNotAddAnotherFrameOfLag() {
+        pair(100, 100, 1695, 1711);
+        pair(108, 100, 1695, 1711);
+        pair(116, 100, 1695, 1711);
+        pair(125, 116, 1586, 1602);
+        assertEquals(1586, a.shown());
+        assertEquals(1602, b.shown());
+    }
 }

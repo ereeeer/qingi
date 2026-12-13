@@ -20,7 +20,9 @@ final class ScrollMotion {
         private int target, shown;
         private long at, pendingAt;
         private int measured, pendingError;
-        private boolean joining, fresh, verified;
+        private boolean joining, fresh, verified, stationaryRepair;
+        private long directAt;
+        private int directY;
 
         int shown() { return shown; }
 
@@ -67,7 +69,7 @@ final class ScrollMotion {
             // Split a step only when the display has a spare frame. The
             // sampling interval is between source reads, not between draws.
             if (!reversal && sampledAt > 0 && span > period * 5 / 4 && span <= 50 * MS
-                    && now - at <= 32 * MS && Math.abs(step) > 1) {
+                    && now - at < period && Math.abs(step) > 1) {
                 duration = Math.min(16 * MS, span - period);
                 remainder = Integer.signum(step) * Math.min(MAX_REMAINDER,
                         Math.round(Math.abs(step) * (duration / (float) span)));
@@ -130,10 +132,20 @@ final class ScrollMotion {
             row.target = measured;
             row.seenAt = row.at;
             row.pendingAt = 0;
+            row.directAt = 0;
         }
         row.fresh = row.at > row.seenAt && row.at > page.sampledAt
                 && ScrollFollow.current(row.at, now, ScrollFollow.MAX_AGE_MS);
         row.seenAt = Math.max(row.at, row.seenAt);
+        // A node read twice at the same Y after borrowing its neighbor's
+        // motion has a local residual, not evidence of a page reversal.
+        row.stationaryRepair = row.fresh && verified && row.directY == measured
+                && measured != row.target && row.at > row.directAt
+                && ScrollFollow.current(row.directAt, row.at, 50);
+        if (verified && (row.joining || row.fresh)) {
+            row.directAt = row.at;
+            row.directY = measured;
+        }
         page.rows.add(row);
     }
 
@@ -160,7 +172,7 @@ final class ScrollMotion {
             Row row = rows.get(i);
             allNew &= row.joining;
             if (row.fresh || row.joining) latest = Math.max(latest, row.at);
-            if (!row.fresh) continue;
+            if (!row.fresh || row.stationaryRepair && rows.size() > 1) continue;
             lastFresh = row;
             page.steps[count++] = row.measured - row.target;
         }
@@ -177,7 +189,9 @@ final class ScrollMotion {
             boolean continuing = Integer.signum(jump) == page.direction
                     && plausible(Math.abs((long) jump), lastFresh.at - page.observedAt);
             boolean confirmed = lastFresh.pendingAt > page.sampledAt && lastFresh.confirms(jump, true);
-            if (continuing || confirmed) step = jump;
+            // A confirmed isolated relocation repairs this row below.
+            // Missing neighbors only follow a plausible continuing fling.
+            if (continuing || confirmed && rows.size() == 1) step = jump;
         }
         boolean disputed = step == ScrollFollow.NO_PAGE_STEP;
         boolean noise = count == 1 && !disputed && page.noise(step);
@@ -202,7 +216,10 @@ final class ScrollMotion {
                 int error = row.measured - row.target;
                 // Two distinct, identity-checked readings can repair a wrong
                 // individual binding, without pulling its neighbors along.
-                if (error == 0 || noise) {
+                if (row.stationaryRepair && rows.size() > 1) {
+                    row.target = row.measured;
+                    row.pendingAt = 0;
+                } else if (error == 0 || noise) {
                     row.pendingAt = 0;
                 } else if (row.confirms(error, disputed)) {
                     row.target = row.measured;

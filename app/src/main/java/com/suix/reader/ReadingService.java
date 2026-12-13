@@ -1192,6 +1192,30 @@ public final class ReadingService extends AccessibilityService
                 }
                 AnchorReading reading = refreshAnchor(request, clip);
                 observed.put(request.key, reading);
+                // A slow third IPC must not delay two already checked rows.
+                // Only offer the direct readings to the renderer. The complete
+                // batch still owns anchor state, clipping and diagnostics.
+                if (moving && observed.size() == 2 && batch.size() > 2) {
+                    Map<RegionKey, AnchorReading> first = new LinkedHashMap<>(observed);
+                    handler.post(() -> {
+                        if (epoch != windowEpoch || revision != contentRevision || overlay == null
+                                || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;
+                        long now = SystemClock.elapsedRealtimeNanos();
+                        for (TextRegion row : visible) {
+                            RegionKey key = RegionKey.of(row);
+                            AnchorReading read = first.get(key);
+                            if (read == null || read.bounds == null || row.fromImage) continue;
+                            LiveAnchor anchor = anchors.get(key);
+                            if (anchor == null || anchor.pending || anchor.guard.hidden() || anchor.staleHidden
+                                    || read.startedAt < anchor.placement.timestamp()
+                                    || read.startedAt < groupSampleTimes.getOrDefault(row.group, 0L)
+                                    || read.startedAt < clipSampleTimes.getOrDefault(row.group, 0L)
+                                    || visualBlocks(anchor, read.bounds.top)) continue;
+                            DirectPlacement.Source source = directSource(row, read, read.clip, now);
+                            if (source != null) overlay.noteDirect(row, source);
+                        }
+                    });
+                }
             }
             } finally { android.os.Trace.endSection(); }
             long elapsed = DiagnosticsRecorder.microsSince(began);
