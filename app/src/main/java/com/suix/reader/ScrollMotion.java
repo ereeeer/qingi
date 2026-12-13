@@ -13,6 +13,8 @@ final class ScrollMotion {
     static final int MAX_REMAINDER = 8;
     private final HashMap<Object, Page> pages = new HashMap<>();
     private long frame, now, framePeriod;
+    private int recoveredPages;
+    int recoveredPages() { return recoveredPages; }
 
     static final class Row {
         private Page page;
@@ -25,6 +27,24 @@ final class ScrollMotion {
         private int directY;
 
         int shown() { return shown; }
+
+        // These observations are taken before container reconciliation.
+        // Their clock is independent of synthesized placement timestamps.
+        private long originalAt, consumedAt, lastVote;
+        private int originalY, originalStep;
+        private boolean linked;
+        void original(int y, long at) {
+            if (at <= originalAt) return;
+            long dy = (long)y - originalY;
+            linked = ScrollFollow.current(originalAt, at, 60)
+                    && Math.abs(dy) <= ScrollFollow.MAX_CONTAINER_STEP_PX
+                    && Math.abs(dy) * MS <= 6 * (at - originalAt) + 8 * MS;
+            originalStep = linked ? (int)dy : 0;
+            originalAt = at;
+            originalY = y;
+        }
+
+        void breakLink() { originalAt = consumedAt = lastVote = 0; linked = false; }
 
         private boolean confirms(int error, boolean disputed) {
             if (!verified || at <= pendingAt || !ScrollFollow.current(pendingAt, at, ScrollMath.SETTLE_MS)
@@ -39,7 +59,7 @@ final class ScrollMotion {
     private static final class Page {
         final ArrayList<Row> rows = new ArrayList<>();
         int[] steps = new int[8];
-        long sampledAt, observedAt, remainderAt, duration;
+        long sampledAt, observedAt, remainderAt, duration, recoveredAt;
         int remainder, direction, smallStep, trend;
 
         void resetTiming() {
@@ -99,6 +119,7 @@ final class ScrollMotion {
 
     void begin(long nanos, int hz) {
         frame++;
+        recoveredPages = 0;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
         if (nanos < now) clear();
         // A slow draw is not a new gesture. The service explicitly ends
@@ -129,6 +150,7 @@ final class ScrollMotion {
         row.measured = measured;
         row.verified = verified;
         if (row.joining) {
+            row.breakLink();
             row.target = measured;
             row.seenAt = row.at;
             row.pendingAt = 0;
@@ -159,6 +181,53 @@ final class ScrollMotion {
             place(page);
             page.rows.clear();
         }
+    }
+
+    // When the layout stalls, let repeated full-node observations move the
+    // page directly. Compare against the page target, never add a delta twice.
+    private boolean recover(Page page, int planned) {
+        int n = 0;
+        long latest = 0;
+        boolean active = ScrollFollow.current(page.recoveredAt, now, 36);
+        boolean stalled = planned == 0 || planned == ScrollFollow.NO_PAGE_STEP;
+        for (int i = 0; i < page.rows.size(); i++) {
+            Row row = page.rows.get(i);
+            if (row.originalAt <= row.consumedAt) continue;
+            row.consumedAt = row.originalAt;
+            if (!row.linked || row.joining || row.originalAt <= page.recoveredAt
+                    || !ScrollFollow.current(row.originalAt, now, 32)) continue;
+            int gap = row.originalY - row.target;
+            if (Math.abs((long)gap) > ScrollFollow.MAX_CONTAINER_STEP_PX) continue;
+            if (row.verified && row.fresh && row.at > row.originalAt) continue;
+            boolean continuing = active && row.lastVote == page.recoveredAt;
+            if (!continuing && (Math.abs(gap) < 16 || Math.abs(row.originalStep) < 3
+                    || Integer.signum(gap) != Integer.signum(row.originalStep))) continue;
+            if (active && row.originalStep == 0 && Math.abs(gap) > 8) continue;
+            row.lastVote = row.originalAt;
+            page.steps[n++] = gap;
+            latest = Math.max(latest, row.originalAt);
+        }
+        if (n == 0 || !active && !stalled) return false;
+        int step = ScrollFollow.consensusDelta(page.steps, n);
+        if (step == ScrollFollow.NO_PAGE_STEP) return false;
+        for (int i = 0; i < page.rows.size(); i++) {
+            Row row = page.rows.get(i);
+            if (row.fresh && row.verified && row.at >= latest
+                    && Math.abs((long)row.measured - row.target - step) > 8) return false;
+        }
+        page.resetTiming();
+        page.direction = Integer.signum(step);
+        page.recoveredAt = step == 0 ? 0 : latest;
+        page.sampledAt = Math.max(page.sampledAt, latest);
+        page.observedAt = Math.max(page.observedAt, latest);
+        for (int i = 0; i < page.rows.size(); i++) {
+            Row row = page.rows.get(i);
+            if (!row.joining) row.target += step;
+            row.pendingAt = 0;
+            row.shown = row.target;
+        }
+        if (step != 0) recoveredPages++;
+        return true;
     }
 
     private void place(Page page) {
@@ -192,6 +261,19 @@ final class ScrollMotion {
             // A confirmed isolated relocation repairs this row below.
             // Missing neighbors only follow a plausible continuing fling.
             if (continuing || confirmed && rows.size() == 1) step = jump;
+        }
+        if (recover(page, step)) return;
+        // A batch can arrive after recovery with a newer service timestamp
+        // but the old geometry. Do not bounce back on a synthetic reversal.
+        if (ScrollFollow.current(page.recoveredAt, now, 32) && step != ScrollFollow.NO_PAGE_STEP
+                && step != 0 && Integer.signum(step) != page.direction) {
+            boolean direct = false;
+            for (int i = 0; i < rows.size(); i++) {
+                Row row = rows.get(i);
+                if (row.fresh && row.verified && ScrollFollow.agrees(row.measured - row.target, step))
+                    direct = true;
+            }
+            if (!direct) return;
         }
         boolean disputed = step == ScrollFollow.NO_PAGE_STEP;
         boolean noise = count == 1 && !disputed && page.noise(step);

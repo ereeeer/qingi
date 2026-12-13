@@ -118,6 +118,14 @@ final class ReadingOverlay extends View {
     // the subsequently corrected placement. Time limits prevent comparing across a long gap.
     void observeOriginal(TextRegion region, Rect target, Rect clip, long readStarted, long readReturned) {
         BlockState state = stateFor(region);
+        // Capture the original before delayed group/layout events can discard it.
+        if (moving && !region.fromImage && region.nodeId != 0 && target != null && clip != null
+                && target.top > clip.top + 1 && target.bottom < clip.bottom - 1
+                && DirectPlacement.Source.validated(target.left, target.top, target.right, target.bottom,
+                        clip.left, clip.top, clip.right, clip.bottom, region.bounds.left, region.bounds.right,
+                        region.bounds.height(), readStarted, readReturned) != null) {
+            state.motion.original(target.top, readStarted);
+        } else state.motion.breakLink();
         if (target != null && clip != null && target.left >= clip.left && target.right <= clip.right
                 && readReturned >= readStarted && readReturned - readStarted <= 25_000_000L) {
             int edge = FinalPlacement.edge(target.top, target.bottom, clip.top, clip.bottom);
@@ -758,7 +766,11 @@ final class ReadingOverlay extends View {
 
         // Collect corrected node/flow coordinates first. Place each paragraph
         // exactly once, then clip the resulting position, including at screen edges.
-        if (moving) motion.finish();
+        if (moving) {
+            motion.finish();
+            if (motion.recoveredPages() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.NODE_TRACK_RECOVERY, motion.recoveredPages());
+        }
         int flowVisible = 0;
         flowPainted = 0;
         for (Patch patch : patches) {

@@ -115,6 +115,21 @@ public class ReadingOverlayMotionTest {
                     assertEquals("settled component " + i, offset, repeated[i] - baseline[i]);
                 previous = offset;
             }
+            // Hold both layouts still, then supply only independent original
+            // bounds. Both masks and both runs of ink must move exactly once.
+            int[] recovered = nextFrame(() -> {
+                long now = SystemClock.elapsedRealtimeNanos();
+                TextRegion original = row(1, 0);
+                view.observeOriginal(original, row(1, -14).bounds, screen,
+                        now - 18_000_000L, now - 17_000_000L);
+                view.observeOriginal(original, row(1, -44).bounds, screen,
+                        now - 2_000_000L, now - 1_000_000L);
+                return draw(-44, false, false);
+            });
+            for (int i = 0; i < recovered.length; i++)
+                assertEquals("original-only recovery " + i, -44, recovered[i] - baseline[i]);
+            int[] held = nextFrame(() -> draw(-44, false, false));
+            assertArrayEquals(recovered, held);
         } finally {
             device.runOnMainSync(() -> view.release());
             pixels.recycle();
