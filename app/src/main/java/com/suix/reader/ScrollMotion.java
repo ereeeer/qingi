@@ -13,7 +13,13 @@ final class ScrollMotion {
     static final int MAX_REMAINDER = 8;
     private final HashMap<Object, Page> pages = new HashMap<>();
     private long frame, now, framePeriod;
-    private int recoveredPages, flingPages;
+    private int viewportTop;
+    void resetViewport(int top) {
+        clear();
+        viewportTop = top;
+    }
+    private int recoveredPages, flingPages, relayPages;
+    int relayPages() { return relayPages; }
     int flingPages() { return flingPages; }
     int recoveredPages() { return recoveredPages; }
 
@@ -21,6 +27,15 @@ final class ScrollMotion {
         private Page page;
         private long frame, seenAt;
         private int target, shown;
+        private long contentY;
+        private void bind(int y) {
+            contentY = page.axis.contentY(y);
+            target = y;
+        }
+        private void project() {
+            if (joining) bind(measured);
+            else target = page.axis.screenY(contentY);
+        }
         private long at, pendingAt;
         private int measured, pendingError;
         private boolean joining, fresh, verified, stationaryRepair;
@@ -65,9 +80,12 @@ final class ScrollMotion {
     }
 
     private static final class Page {
+        final ScreenCoordinates.Axis axis;
+        Page(int top) { axis = new ScreenCoordinates.Axis(top); }
         final ArrayList<Row> rows = new ArrayList<>();
         int[] steps = new int[8];
-        long sampledAt, observedAt, remainderAt, duration, recoveredAt, flingAt;
+        long sampledAt, observedAt, remainderAt, duration, recoveredAt, flingAt, pairAt, relayAt;
+        int pairDirection;
         int remainder, direction, smallStep, trend;
 
         void resetTiming() {
@@ -127,7 +145,7 @@ final class ScrollMotion {
 
     void begin(long nanos, int hz) {
         frame++;
-        recoveredPages = flingPages = 0;
+        recoveredPages = flingPages = relayPages = 0;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
         if (nanos < now) clear();
         // A slow draw is not a new gesture. The service explicitly ends
@@ -143,7 +161,7 @@ final class ScrollMotion {
         if (row.frame == frame) return;
         // No container identity means no evidence that two paragraphs move together.
         Object key = group == 0 ? row : Integer.valueOf(group);
-        Page page = pages.computeIfAbsent(key, unused -> new Page());
+        Page page = pages.computeIfAbsent(key, unused -> new Page(viewportTop));
         row.at = at == Long.MAX_VALUE || at > now ? 0 : at;
         row.joining = row.page != page || row.frame != frame - 1;
         row.frame = frame;
@@ -160,7 +178,7 @@ final class ScrollMotion {
         row.verified = verified;
         if (row.joining) {
             row.breakLink();
-            row.target = measured;
+            row.bind(measured);
             row.seenAt = row.at;
             row.pendingAt = 0;
             row.directAt = 0;
@@ -190,6 +208,57 @@ final class ScrollMotion {
             place(page);
             page.rows.clear();
         }
+    }
+
+    // A synchronized pair establishes a short-lived direction. During
+    // deceleration the reader may return only one *different* row per tick.
+    // Keep using absolute coordinates, including below the fling threshold.
+    private boolean relay(Page page, int planned) {
+        if (page.rows.size() < 2) return false;
+        Row lead = null;
+        for (Row row : page.rows) {
+            if (!row.joining && row.originalAt > row.consumedAt && row.originalAt > page.sampledAt
+                    && ScrollFollow.current(row.originalAt, now, 32)
+                    && (lead == null || row.originalAt > lead.originalAt)) lead = row;
+        }
+        if (lead == null) return false;
+        long at = lead.originalAt;
+        long delta = (long)lead.originalY - lead.target;
+        boolean pair = false;
+        for (Row row : page.rows) {
+            if (row.joining) continue;
+            boolean direct = row.fresh && row.verified && row.at >= at;
+            boolean peer = row != lead && row.originalAt > page.sampledAt
+                    && ScrollFollow.current(row.originalAt, at, 10);
+            if ((direct && Math.abs((long)row.measured - row.target - delta) > 8)
+                    || (peer && Math.abs((long)row.originalY - row.target - delta) > 8)) {
+                page.pairAt = 0;
+                return false;
+            }
+            pair |= peer;
+        }
+        if (pair) {
+            page.pairAt = Math.abs(delta) >= 16 ? at : 0;
+            page.pairDirection = Long.signum(delta);
+            page.relayAt = at;
+            return false; // the normal consensus path owns this sample
+        }
+        if (page.pairAt > page.sampledAt || !ScrollFollow.current(page.pairAt, at, 120) || at <= page.relayAt
+                || !ScrollFollow.current(page.relayAt, at, 60)) return false;
+        if (Long.signum(delta) != page.pairDirection) {
+            page.pairAt = 0;
+            return false;
+        }
+        if (Math.abs(delta) > ScrollFollow.MAX_CONTAINER_STEP_PX
+                || Math.abs(delta) * MS > 6 * (at - page.relayAt) + 8 * MS
+                || planned != ScrollFollow.NO_PAGE_STEP && planned != 0
+                && !ScrollFollow.agrees(planned, (int)delta)) return false;
+        page.relayAt = at;
+        lead.lastVote = at;
+        for (Row row : page.rows) row.consumedAt = Math.max(row.consumedAt, at);
+        applyRecovery(page, (int)delta, at);
+        relayPages++;
+        return true;
     }
 
     // Fast flings can return one different node per refresh. Their gaps
@@ -283,9 +352,10 @@ final class ScrollMotion {
         page.recoveredAt = step == 0 ? 0 : latest;
         page.sampledAt = Math.max(page.sampledAt, latest);
         page.observedAt = Math.max(page.observedAt, latest);
+        page.axis.move(step);
         for (int i = 0; i < page.rows.size(); i++) {
             Row row = page.rows.get(i);
-            if (!row.joining) row.target += step;
+            row.project();
             row.recovered = !row.joining && step != 0;
             row.pendingAt = 0;
             row.shown = row.target;
@@ -325,7 +395,7 @@ final class ScrollMotion {
             // Missing neighbors only follow a plausible continuing fling.
             if (continuing || confirmed && rows.size() == 1) step = jump;
         }
-        if (recoverFling(page, step) || recover(page, step)) return;
+        if (relay(page, step) || recoverFling(page, step) || recover(page, step)) return;
         // A batch can arrive after recovery with a newer service timestamp
         // but the old geometry. Do not bounce back on a synthetic reversal.
         if (ScrollFollow.current(page.recoveredAt, now, 32) && step != ScrollFollow.NO_PAGE_STEP
@@ -353,21 +423,22 @@ final class ScrollMotion {
         }
 
         if (count > 0) page.observedAt = Math.max(page.observedAt, latest);
+        page.axis.move(step);
         int remaining = page.remaining(now);
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
-            if (!row.joining) row.target += step;
+            row.project();
             if (row.fresh) {
                 int error = row.measured - row.target;
                 // Two distinct, identity-checked readings can repair a wrong
                 // individual binding, without pulling its neighbors along.
                 if (row.stationaryRepair && rows.size() > 1) {
-                    row.target = row.measured;
+                    row.bind(row.measured);
                     row.pendingAt = 0;
                 } else if (error == 0 || noise) {
                     row.pendingAt = 0;
                 } else if (row.confirms(error, disputed)) {
-                    row.target = row.measured;
+                    row.bind(row.measured);
                     row.pendingAt = 0;
                 } else {
                     row.pendingAt = row.verified ? row.at : 0;

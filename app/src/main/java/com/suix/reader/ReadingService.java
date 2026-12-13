@@ -1192,9 +1192,9 @@ public final class ReadingService extends AccessibilityService
                 }
                 AnchorReading reading = refreshAnchor(request, clip);
                 observed.put(request.key, reading);
-                // Do not wait for a second IPC when the first row already
+                // Do not wait for the next IPC when a refreshed row already
                 // has a usable trajectory. Diagnostics stay in the full batch.
-                if (moving && observed.size() == 1 && batch.size() > 1 && reading.bounds != null) {
+                if (moving && observed.size() < batch.size() && reading.bounds != null) {
                     handler.post(() -> {
                         if (epoch != windowEpoch || revision != contentRevision || overlay == null
                                 || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;

@@ -67,6 +67,7 @@ final class ReadingOverlay extends View {
     private int scanNodeCount = -1, scanFilteredCount = -1;
     private final LruCache<LayoutKey, Fitted> layouts = new LruCache<>(240);
     private final float density;
+    private final ScreenCoordinates coordinates = new ScreenCoordinates();
     private final Rect usableScreen = new Rect();
     private final Rect drawRect = new Rect(), canvasClip = new Rect(), wideTextBox = new Rect(), sourceMask = new Rect();
     private final LruCache<BlockKey, BlockState> drawStates = new LruCache<>(160);
@@ -633,8 +634,13 @@ final class ReadingOverlay extends View {
         }
         getLocationOnScreen(origin);
         int checkpoint = canvas.save();
-        canvas.translate(-origin[0], -origin[1]);
-        canvas.clipRect(usableScreen);
+        if (coordinates.update(origin[0], origin[1], getWidth(), getHeight(),
+                usableScreen.left, usableScreen.top, usableScreen.right, usableScreen.bottom)) {
+            motion.resetViewport(coordinates.top());
+            clearFlow();
+        }
+        canvas.translate(coordinates.localX(0), coordinates.localY(0));
+        canvas.clipRect(coordinates.left(), coordinates.top(), coordinates.right(), coordinates.bottom());
         android.view.WindowInsets insets = getRootWindowInsets();
         if (insets != null) {
             int top = insets.getSystemWindowInsetTop();
@@ -773,6 +779,8 @@ final class ReadingOverlay extends View {
         // exactly once, then clip the resulting position, including at screen edges.
         if (moving) {
             motion.finish();
+            if (motion.relayPages() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.PAGE_RELAY, motion.relayPages());
             if (motion.flingPages() > 0)
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLING_PAIR_RECOVERY, motion.flingPages());
             if (motion.recoveredPages() > 0)

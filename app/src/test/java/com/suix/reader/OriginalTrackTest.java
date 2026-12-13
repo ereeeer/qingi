@@ -163,4 +163,63 @@ public class OriginalTrackTest {
         frame(148,100,700);
         assertEquals(700,a.shown());
     }
+
+    private final ScrollMotion.Row c = new ScrollMotion.Row();
+    private void trio(int now, int layoutAt, int top) {
+        motion.begin(now*MS,120);
+        motion.add(a, 8, top, layoutAt*MS,false);
+        motion.add(b, 8, top+323, layoutAt*MS,false);
+        motion.add(c, 8, top+765, layoutAt*MS,false);
+        motion.finish();
+    }
+
+    private void pairedScroll() {
+        trio(100,100,1045);
+        a.original(716,121*MS);
+        b.original(1039,128*MS);
+        trio(136,128,716);
+        assertEquals(716,a.shown());
+    }
+
+    @Test public void differentRowsTakeTurnsAsFlingSlows() {
+        pairedScroll();
+        c.original(1377,155*MS);
+        trio(164,128,716);
+        assertEquals(1,motion.relayPages());
+        assertEquals(612,a.shown());
+        a.original(521,188*MS);
+        trio(198,128,716);
+        assertEquals(1,motion.relayPages());
+        a.original(446,222*MS);
+        trio(231,128,716);
+        assertEquals(446,a.shown());
+        assertEquals(769,b.shown());
+        assertEquals(1211,c.shown());
+        trio(239,128,716);
+        assertEquals(0,motion.relayPages());
+        assertEquals(446,a.shown());
+    }
+
+    @Test public void conflictingFreshPeerCancelsRelay() {
+        pairedScroll();
+        c.original(1377,155*MS);
+        b.original(1039,158*MS);
+        trio(164,128,716);
+        assertEquals(0,motion.relayPages());
+        assertEquals(716,a.shown());
+    }
+
+    @Test public void idleGapOrReversalDoesNotBorrowEarlierDirection() {
+        pairedScroll();
+        c.original(1541,155*MS);
+        trio(164,128,716);
+        assertEquals(0,motion.relayPages());
+        assertEquals(716,a.shown());
+        motion.clear();
+        pairedScroll();
+        c.original(1377,225*MS);
+        trio(234,128,716);
+        assertEquals(0,motion.relayPages());
+        assertEquals(716,a.shown());
+    }
 }
