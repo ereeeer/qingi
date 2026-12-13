@@ -15,8 +15,8 @@ android {
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 74
-        versionName '2.62-lite'
+        versionCode 75
+        versionName '2.63-lite'
         if (providers.gradleProperty("phoneApk").isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
         }

@@ -40,7 +40,7 @@ public final class ScreenShareService extends Service {
     private ImageReader reader;
     private byte[] previous;
     private final OpenCvMotion optical = new OpenCvMotion();
-    private long lastFrame, previousAt, verifiedAt, lastReferenceRequest;
+    private long lastFrame, previousAt, verifiedAt, lastReferenceRequest, fastUntil;
     private int rawWidth, rawHeight;
     private Reference calibrated, previousReference;
     private boolean sourceVisible = true;
@@ -133,7 +133,7 @@ public final class ScreenShareService extends Service {
         if (closed || source!=reader) return;
         try(Image image=source.acquireLatestImage()) {
             long now=SystemClock.uptimeMillis();
-            if(image==null || !sourceVisible || now-lastFrame<28) return;
+            if(image==null || !sourceVisible || now-lastFrame < (now < fastUntil ? 14 : 28)) return;
             Image.Plane plane=image.getPlanes()[0]; ByteBuffer data=plane.getBuffer();
             int w=image.getWidth(), h=image.getHeight(), step=plane.getPixelStride(), stride=plane.getRowStride();
             byte[] sample=new byte[ContinuousMotion.WIDTH*ContinuousMotion.HEIGHT];
@@ -177,6 +177,7 @@ public final class ScreenShareService extends Service {
                 }
             }
             if (motion != null && (motion.rows() != 0 || verified)) {
+                if (verified && motion.rows() != 0) fastUntil = now + 150;
                 long prior = previousAt;
                 int rows = motion.rows();
                 float dy = rows * (float) rawHeight / ContinuousMotion.HEIGHT;
@@ -218,7 +219,12 @@ public final class ScreenShareService extends Service {
 
     private boolean calibrate(Reference ref, byte[] frame, long now) {
         if (!ContinuousMotion.sameSource(ref.pixels, frame)
-                || !ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom)) return false;
+                || !ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom)) {
+            if (!ScrollFollow.current(ref.at, now, 100)
+                    || !ContinuousMotion.shiftedSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom))
+                return false;
+            DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_SHIFT_MATCH, 1);
+        }
         calibrated = ref;
         verifiedAt = now;
         DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_SOURCE_VERIFIED, 1);

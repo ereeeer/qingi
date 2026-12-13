@@ -707,12 +707,25 @@ final class ReadingOverlay extends View {
                 if (moving && region.group != 0 && region.group == flowGroup && region.clip != null
                         && flowKeys.contains(BlockKey.of(region))) {
                     int shift = visualTrail.trackedDisplacement(trustedAt, drawSampleNanos);
+                    boolean witness = false;
+                    if (shift == VisualTrail.UNTRACKED && visualTrail.latestAt() > trustedAt) {
+                        shift = patch.state.evidence.fromWitness(region.bounds.left, region.bounds.top,
+                                region.bounds.bottom, trustedAt, drawSampleNanos, visualTrail);
+                        witness = shift != VisualTrail.UNTRACKED;
+                    }
                     if (shift != 0 && shift != VisualTrail.UNTRACKED && visualTrail.latestAt() > trustedAt) {
                         drawRect.set(region.bounds);
                         drawRect.offset(0, shift);
                         if (Rect.intersects(drawRect, region.clip) && Rect.intersects(drawRect, usableScreen)
-                                && patch.state.evidence.agreesInFrame(drawRect.left, drawRect.top,
-                                        drawRect.bottom, drawSampleNanos, visualTrail)) flowShift = shift;
+                                && (witness || patch.state.evidence.agreesInFrame(drawRect.left, drawRect.top,
+                                        drawRect.bottom, drawSampleNanos, visualTrail))) {
+                            flowShift = shift;
+                            if (witness) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_WITNESS_TARGET, 1);
+                        } else DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_GATE_REJECTED, 1);
+                    } else if (shift == VisualTrail.UNTRACKED) {
+                        DIAG.renderIssue(visualTrail.latestAt() <= trustedAt
+                                ? DiagnosticsRecorder.RenderIssue.FLOW_LAYOUT_NEWER
+                                : DiagnosticsRecorder.RenderIssue.FLOW_TIME_GAP, 1);
                     }
                 }
                 int gate = flowShift != VisualTrail.UNTRACKED ? FinalPlacement.SHOW : patch.state.evidence.check(

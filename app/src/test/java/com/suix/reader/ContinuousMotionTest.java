@@ -57,4 +57,45 @@ public class ContinuousMotionTest {
         t.add(s+70*ms,s+95*ms,14);
         assertEquals(0,t.displacement(s+60*ms,s+96*ms));
     }
+
+    @Test public void matchesScrollingSourceInBothDirectionsWithoutMovingTheOverlay() {
+        byte[] ref = image(41);
+        for (int dy : new int[]{-9, 7}) {
+            byte[] next = move(ref, dy);
+            assertFalse(ContinuousMotion.sameSource(ref,next));
+            assertTrue(ContinuousMotion.shiftedSource(ref,next,6,50,58,102));
+        }
+    }
+
+    @Test public void broadMatchCannotOverrideDifferentParagraphOrClippedReference() {
+        byte[] ref = image(41), next = move(ref, 8);
+        assertFalse(ContinuousMotion.shiftedSource(ref,next,4,125,50,H));
+        System.arraycopy(image(33), 64*W, next, 64*W, 24*W);
+        assertFalse(ContinuousMotion.shiftedSource(ref,next,5,56,59,80));
+        assertFalse(ContinuousMotion.shiftedSource(ref,image(108),5,56,59,80));
+    }
+
+    @Test public void newerNodeBridgesOldLayoutWithoutDoubleApplyingMotion() {
+        VisualTrail trail = new VisualTrail();
+        long m = VisualTrail.MS;
+        trail.add(100*m,132*m,-64);
+        FinalPlacement.Evidence e = new FinalPlacement.Evidence();
+        e.observe(FinalPlacement.TOP,12,310,116*m);
+        assertEquals(-42,e.fromWitness(12,320,420,80*m,140*m,trail));
+        assertEquals(-32,e.fromWitness(12,310,410,96*m,140*m,trail));
+        assertEquals(VisualTrail.UNTRACKED,e.fromWitness(12,310,410,120*m,140*m,trail));
+        assertEquals(VisualTrail.UNTRACKED,e.fromWitness(12,310,410,80*m,160*m,trail));
+    }
+
+    @Test public void missingContradictoryOrHeldWitnessCannotMovePage() {
+        VisualTrail trail = new VisualTrail();
+        long m = VisualTrail.MS;
+        trail.add(100*m,132*m,32);
+        FinalPlacement.Evidence e = new FinalPlacement.Evidence();
+        assertEquals(VisualTrail.UNTRACKED,e.fromWitness(12,320,420,80*m,140*m,trail));
+        e.observe(FinalPlacement.BOTTOM,12,390,116*m);
+        assertEquals(VisualTrail.UNTRACKED,e.fromWitness(12,320,420,80*m,140*m,trail));
+        assertEquals(FinalPlacement.FAR,e.check(12,570,670,136*m));
+        assertEquals(VisualTrail.UNTRACKED,e.fromWitness(12,290,390,80*m,140*m,trail));
+    }
 }

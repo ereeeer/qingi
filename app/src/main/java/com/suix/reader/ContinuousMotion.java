@@ -59,10 +59,26 @@ final class ContinuousMotion {
     }
 
     static boolean sameSource(byte[] ref, byte[] frame, int x0, int y0, int x1, int y1) {
+        return alignedSource(ref, frame, x0, y0, x1, y1, 0);
+    }
+
+    // Reference and projection frames arrive asynchronously. Require a
+    // distinct multi-patch vote and the same offset in both identity checks.
+    // The offset is only for matching, never a scroll command.
+    static boolean shiftedSource(byte[] ref, byte[] frame, int l, int t, int r, int b) {
+        Step step = measure(ref, frame);
+        if (step == null || step.rows() == 0 || step.votes() < 4) return false;
+        int dy = step.rows();
+        if (t + dy < 0 || b + dy > HEIGHT) return false;
+        return alignedSource(ref, frame, 5, 24, WIDTH - 5, HEIGHT - 24, dy)
+                && alignedSource(ref, frame, l, t, r, b, dy);
+    }
+
+    private static boolean alignedSource(byte[] ref, byte[] frame, int x0, int y0, int x1, int y1, int dy) {
         if (ref == null || frame == null || ref.length != WIDTH * HEIGHT || frame.length != ref.length) return false;
         int textured = 0, agreement = 0, wrong = 0;
         for (int y = Math.max(1,y0); y < Math.min(HEIGHT-1,y1); y += 2) for (int x = Math.max(1,x0); x < Math.min(WIDTH-1,x1); x += 2) {
-            int a = edge(ref, x, y), b = edge(frame, x, y);
+            int a = edge(ref, x, y), b = edge(frame, x, y + dy);
             if (Math.max(Math.abs(a), Math.abs(b)) < 30) continue;
             textured++;
             if (Integer.signum(a) == Integer.signum(b) && Math.abs(a - b) <= 72) agreement++;

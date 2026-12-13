@@ -46,6 +46,23 @@ final class FinalPlacement {
                     || Math.abs((long) point - (edge == TOP ? top : bottom)) > ScrollFollow.LOST_PX);
         }
 
+        // If the layout predates the visual trail, use a newer original
+        // observed inside it. Compute an absolute destination so a layout
+        // correction cannot be added to the optical displacement twice.
+        int fromWitness(int x, int top, int bottom, long layoutAt, long now, VisualTrail trail) {
+            if (held || sampledAt <= layoutAt || Math.abs((long)left - x) > 4
+                    || !ScrollFollow.current(sampledAt, now, 55)
+                    || !ScrollFollow.current(sampledAt, trail.latestAt(), REFERENCE_MS)
+                    || !ScrollFollow.current(trail.latestAt(), now, 24)) return VisualTrail.UNTRACKED;
+            int shift = trail.trackedDisplacement(sampledAt, now);
+            if (shift == VisualTrail.UNTRACKED || shift == 0) return VisualTrail.UNTRACKED;
+            long gap = (long)point - (edge == TOP ? top : bottom);
+            long result = gap + shift;
+            if (Math.abs(gap) > 44 || Math.abs(result) > 100 || Long.signum(result) != Integer.signum(shift))
+                return VisualTrail.UNTRACKED;
+            return (int)result;
+        }
+
         // Project the independent witness to the same captured frame as the overlay.
         // Never allow optical motion alone to clear a held or missing source anchor.
         boolean agreesInFrame(int x, int top, int bottom, long now, VisualTrail trail) {

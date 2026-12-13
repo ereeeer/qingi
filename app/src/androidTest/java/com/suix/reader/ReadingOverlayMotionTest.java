@@ -159,6 +159,22 @@ public class ReadingOverlayMotionTest {
             for (int i = 0; i < fast.length; i++)
                 assertEquals("fast pair " + i, 170, fast[i] - baseline[i]);
             assertArrayEquals(fast, nextFrame(() -> draw(170, false, false)));
+
+            // The layout is older than the two captured frames. A node
+            // halfway through the interval should receive only half the shift.
+            nextFrame(() -> draw(170, true, true));
+            SystemClock.sleep(65);
+            int[] optical = nextFrame(() -> {
+                long now = SystemClock.elapsedRealtimeNanos();
+                List<TextRegion> rows = List.of(row(1, 170), row(2, 170));
+                for (TextRegion r : rows) view.observeOriginal(r, r.bounds, screen,
+                        now - 17_000_000L, now - 16_000_000L);
+                view.flowFrame(42, rows, now - 32_000_000L, now - 2_000_000L, -60f);
+                return draw(140, false, false);
+            });
+            for (int i = 0; i < optical.length; i++)
+                assertEquals("optical witness " + i, 140, optical[i] - baseline[i]);
+            assertArrayEquals(optical, nextFrame(() -> draw(140, false, false)));
         } finally {
             device.runOnMainSync(() -> view.release());
             pixels.recycle();
