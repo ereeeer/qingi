@@ -1,0 +1,117 @@
+name: Qingi FlowDiag Android build
+on:
+  push:
+    branches: [ci/flowdiag-20261213]
+permissions:
+  contents: read
+concurrency:
+  group: qingi-flowdiag-20261213
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Verify original input and install Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' 'de2d481cd8b5702ebb785b83231fb813b1f895cc9130cbecb3acb835ccbea4db' input/Qingi-2.69-lite-card-test1-flowdiag-source.zip | sha256sum -c -
+          unzip -tq input/Qingi-2.69-lite-card-test1-flowdiag-source.zip
+          mkdir -p "$RUNNER_TEMP/original-source" "$RUNNER_TEMP/dist"
+          unzip -q input/Qingi-2.69-lite-card-test1-flowdiag-source.zip -d "$RUNNER_TEMP/original-source"
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          if [ ! -f "$sdk/platforms/android-35/android.jar" ] || [ ! -x "$sdk/build-tools/35.0.0/apksigner" ]; then
+            sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          fi
+      - name: Compile unchanged sources and run JVM tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/original-source/Qingi-2.69-lite-card-test1-stop-fix"
+          cat > "$RUNNER_TEMP/flowdiag-ci.init.gradle" <<'EOF'
+          gradle.beforeProject { p ->
+              p.pluginManager.withPlugin('com.android.application') {
+                  p.extensions.getByName('androidComponents').finalizeDsl { android ->
+                      android.buildTypes.getByName('debug').applicationIdSuffix = '.cardflowdiagci20261213'
+                      android.buildTypes.getByName('debug').resValue('string','app_name','轻译（FlowDiag CI）')
+                  }
+              }
+          }
+          EOF
+          cd "$project"
+          bash ./gradlew --no-daemon --console=plain -I "$RUNNER_TEMP/flowdiag-ci.init.gradle" -PphoneApk -PcardTrialPreview :app:assembleDebug :app:testDebugUnitTest
+      - name: Verify APK, source equivalence and tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="$RUNNER_TEMP/original-source/Qingi-2.69-lite-card-test1-stop-fix"
+          out="$RUNNER_TEMP/dist"
+          apk="$out/Qingi-2.69-lite-card-test1-flowdiag-ci-arm64.apk"
+          src="$out/Qingi-2.69-lite-card-test1-flowdiag-source.zip"
+          cp "$project/app/build/outputs/apk/debug/app-debug.apk" "$apk"
+          cp input/Qingi-2.69-lite-card-test1-flowdiag-source.zip "$src"
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          "$sdk/build-tools/35.0.0/apksigner" verify --min-sdk-version 26 --verbose "$apk"
+          "$sdk/build-tools/35.0.0/zipalign" -c 4 "$apk"
+          "$sdk/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/apk-badging.txt"
+          grep -F "name='com.suix.reader.cardflowdiagci20261213' versionCode='81' versionName='2.69-lite-card-test1'" "$RUNNER_TEMP/apk-badging.txt"
+          grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/apk-badging.txt"
+          unzip -tq "$apk"
+          python3 - "$project" "$src" "$out/verification.txt" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          project, archive, receipt = map(Path, sys.argv[1:])
+          with zipfile.ZipFile(archive) as source:
+              files = [e for e in source.infolist() if not e.is_dir()]
+              for entry in files:
+                  assert (project.parent / entry.filename).read_bytes() == source.read(entry), entry.filename
+          reports = [ET.parse(p).getroot() for p in (project/'app/build/test-results/testDebugUnitTest').glob('TEST-*.xml')]
+          count = sum(int(x.get('tests', 0)) for x in reports)
+          skipped = sum(int(x.get('skipped', 0)) for x in reports)
+          assert count > skipped and not any(int(x.get('failures', 0)) or int(x.get('errors', 0)) for x in reports)
+          receipt.write_text(f'GitHub Actions JVM tests passed: {count-skipped}; skipped: {skipped}. Original files unchanged: {len(files)}.\n')
+          print(receipt.read_text().strip())
+          PY
+          (cd "$out"; sha256sum *.apk *.zip > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qingi-flowdiag-verified
+          path: ${{ runner.temp }}/dist/
+          if-no-files-found: error
+          retention-days: 5
+  release:
+    needs: build
+    if: github.repository == 'ereeeer/qingi'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qingi-flowdiag-verified
+          path: out
+      - name: Publish a separate prerelease, never overwrite
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag='v2.69-lite-card-test1-flowdiag-ci'
+          cd out
+          sha256sum -c SHA256SUMS.txt
+          {
+            printf '%s\n\n' '由 GitHub Actions 从本次上传的原始源码 ZIP 构建。未修改应用源码或版本号；独立包名可与旧版共存。ARM64 调试签名测试包，不代表真机验证。'
+            cat verification.txt
+            printf '\n构建记录：%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+          } > release-notes.md
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title '轻译 2.69-lite · FlowDiag（GitHub Actions）' --prerelease --latest=false --notes-file release-notes.md Qingi-2.69-lite-card-test1-flowdiag-ci-arm64.apk Qingi-2.69-lite-card-test1-flowdiag-source.zip SHA256SUMS.txt
