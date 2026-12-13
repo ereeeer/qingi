@@ -32,19 +32,26 @@ final class ScrollMotion {
         // Their clock is independent of synthesized placement timestamps.
         private long originalAt, consumedAt, lastVote;
         private int originalY, originalStep;
-        private boolean linked;
-        void original(int y, long at) {
-            if (at <= originalAt) return;
+        private boolean linked, steady, recovered;
+        boolean recovered() { return recovered; }
+        void original(int y, long at) { original(y, at, at); }
+
+        void original(int y, long at, long returned) {
+            if (at <= originalAt || returned < at || returned - at > 25 * MS) return;
             long dy = (long)y - originalY;
+            // A refresh samples somewhere inside its IPC interval. Do not
+            // order by completion time or extrapolate beyond the measured Y.
+            long span = at - originalAt + Math.min(8 * MS, returned - at);
             linked = ScrollFollow.current(originalAt, at, 60)
                     && Math.abs(dy) <= ScrollFollow.MAX_CONTAINER_STEP_PX
-                    && Math.abs(dy) * MS <= 6 * (at - originalAt) + 8 * MS;
+                    && Math.abs(dy) * MS <= 6 * span + 8 * MS;
+            steady = linked && originalStep != 0 && Long.signum(dy) == Integer.signum(originalStep);
             originalStep = linked ? (int)dy : 0;
             originalAt = at;
             originalY = y;
         }
 
-        void breakLink() { originalAt = consumedAt = lastVote = 0; linked = false; }
+        void breakLink() { originalAt = consumedAt = lastVote = 0; originalStep = 0; steady = linked = false; }
 
         private boolean confirms(int error, boolean disputed) {
             if (!verified || at <= pendingAt || !ScrollFollow.current(pendingAt, at, ScrollMath.SETTLE_MS)
@@ -139,6 +146,7 @@ final class ScrollMotion {
         row.at = at == Long.MAX_VALUE || at > now ? 0 : at;
         row.joining = row.page != page || row.frame != frame - 1;
         row.frame = frame;
+        row.recovered = false;
         // An old patch first encountered on this page has no common baseline.
         // An already bound paragraph can still ride through a missed sample.
         if (row.joining && !ScrollFollow.current(row.at, now, ScrollFollow.DISPLAY_HOLD_MS)) {
@@ -200,14 +208,17 @@ final class ScrollMotion {
             if (Math.abs((long)gap) > ScrollFollow.MAX_CONTAINER_STEP_PX) continue;
             if (row.verified && row.fresh && row.at > row.originalAt) continue;
             boolean continuing = active && row.lastVote == page.recoveredAt;
-            if (!continuing && (Math.abs(gap) < 16 || Math.abs(row.originalStep) < 3
+            boolean slowDrag = row.steady && Math.abs(gap) >= 3;
+            if (!continuing && ((!slowDrag && (Math.abs(gap) < 16 || Math.abs(row.originalStep) < 3))
                     || Integer.signum(gap) != Integer.signum(row.originalStep))) continue;
+            if (!active && !stalled && (!row.steady || Integer.signum(planned) != Integer.signum(gap)
+                    || Math.abs(gap) < Math.abs(planned) + 9)) continue;
             if (active && row.originalStep == 0 && Math.abs(gap) > 8) continue;
             row.lastVote = row.originalAt;
             page.steps[n++] = gap;
             latest = Math.max(latest, row.originalAt);
         }
-        if (n == 0 || !active && !stalled) return false;
+        if (n == 0 || !active && !stalled && latest <= page.observedAt) return false;
         int step = ScrollFollow.consensusDelta(page.steps, n);
         if (step == ScrollFollow.NO_PAGE_STEP) return false;
         for (int i = 0; i < page.rows.size(); i++) {
@@ -223,6 +234,7 @@ final class ScrollMotion {
         for (int i = 0; i < page.rows.size(); i++) {
             Row row = page.rows.get(i);
             if (!row.joining) row.target += step;
+            row.recovered = !row.joining && step != 0;
             row.pendingAt = 0;
             row.shown = row.target;
         }

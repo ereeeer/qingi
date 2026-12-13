@@ -63,4 +63,54 @@ public class OriginalTrackTest {
         assertEquals(1680,a.shown());
         assertEquals(0,motion.recoveredPages());
     }
+
+    @Test public void slowDragNeedsTwoConsistentStepsBeforeMovingBothRows() {
+        frame(100,100,1309);
+        a.original(1309,101*MS);
+        a.original(1307,109*MS);
+        frame(110,100,1309);
+        assertEquals(1309,a.shown());
+        a.original(1305,117*MS);
+        frame(118,100,1309);
+        assertEquals(1305,a.shown());
+        assertTrue(b.recovered());
+        frame(126,100,1309);
+        assertFalse(b.recovered());
+        assertEquals(1305,a.shown());
+    }
+
+    @Test public void alternatingSamplesDoNotQualifyAsSlowDrag() {
+        frame(100,100,1309);
+        int i=0;
+        for (int y:new int[]{1309,1305,1312,1304,1309}) {
+            int t=108+8*i++;
+            a.original(y,t*MS);
+            frame(t,100,1309);
+            assertEquals(1309,a.shown());
+        }
+    }
+
+    @Test public void slowRefreshMayMeasureMotionInsideTheCallWithoutReplayingIt() {
+        frame(100,100,1309);
+        a.original(1309,110*MS,111*MS);
+        a.original(1250,117*MS,127*MS);
+        frame(128,100,1309);
+        assertEquals(1250,a.shown());
+        a.original(1309,116*MS,130*MS);
+        frame(136,100,1309);
+        assertEquals(1250,a.shown());
+    }
+
+    @Test public void freshOriginalCanFinishAnOlderPartialBatch() {
+        frame(100,100,1309);
+        a.original(1309,101*MS);
+        a.original(1250,117*MS);
+        frame(128,117,1250);
+        a.original(1187,134*MS,145*MS);
+        frame(146,126,1220);
+        assertEquals(1187,a.shown());
+        a.original(1129,150*MS,161*MS);
+        frame(162,134,1187);
+        assertEquals(1129,a.shown());
+    }
 }

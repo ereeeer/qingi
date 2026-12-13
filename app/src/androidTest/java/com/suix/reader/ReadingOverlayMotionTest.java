@@ -130,6 +130,22 @@ public class ReadingOverlayMotionTest {
                 assertEquals("original-only recovery " + i, -44, recovered[i] - baseline[i]);
             int[] held = nextFrame(() -> draw(-44, false, false));
             assertArrayEquals(recovered, held);
+
+            // Let the previous recovery expire. Two small steps from one
+            // node should move both rows even without a new layout.
+            SystemClock.sleep(60);
+            int[] slow = nextFrame(() -> {
+                long now = SystemClock.elapsedRealtimeNanos();
+                TextRegion original = row(1, 0);
+                for (int i = 0; i < 3; i++) {
+                    long start = now - (34 - i * 16) * 1_000_000L;
+                    view.trackOriginal(original, row(1, -44 - 2 * i).bounds, screen,
+                            start, start + 1_000_000L);
+                }
+                return draw(-48, false, false);
+            });
+            for (int i = 0; i < slow.length; i++)
+                assertEquals("slow drag " + i, -48, slow[i] - baseline[i]);
         } finally {
             device.runOnMainSync(() -> view.release());
             pixels.recycle();

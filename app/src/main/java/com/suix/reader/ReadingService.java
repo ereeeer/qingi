@@ -1192,6 +1192,22 @@ public final class ReadingService extends AccessibilityService
                 }
                 AnchorReading reading = refreshAnchor(request, clip);
                 observed.put(request.key, reading);
+                // Do not wait for a second IPC when the first row already
+                // has a usable trajectory. Diagnostics stay in the full batch.
+                if (moving && observed.size() == 1 && batch.size() > 1 && reading.bounds != null) {
+                    handler.post(() -> {
+                        if (epoch != windowEpoch || revision != contentRevision || overlay == null
+                                || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;
+                        LiveAnchor leader = anchors.get(request.key);
+                        if (leader == null || leader.pending || leader.staleHidden || leader.guard.hidden()
+                                || visualBlocks(leader, reading.bounds.top)
+                                || reading.startedAt < clipSampleTimes.getOrDefault(request.key.group, 0L)) return;
+                        for (TextRegion row : visible) if (request.key.equals(RegionKey.of(row))) {
+                            overlay.trackOriginal(row, reading.bounds, reading.clip, reading.startedAt, reading.readAt);
+                            break;
+                        }
+                    });
+                }
                 // A slow third IPC must not delay two already checked rows.
                 // Only offer the direct readings to the renderer. The complete
                 // batch still owns anchor state, clipping and diagnostics.

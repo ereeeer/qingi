@@ -650,7 +650,8 @@ final class DiagnosticsRecorder {
                     + "|clipHasHoles=" + ((g & 4) != 0) + "|ocr=" + ((g & 8) != 0)
                     + "|compact=" + ((g & 16) != 0) + "|clipWidth=" + ((g & 32) != 0)
                     + "|clipHeight=" + ((g & 64) != 0) + "|clipByLayer=" + ((g & 128) != 0)
-                    + "|clipByViewport=" + ((g & 256) != 0) + "|clipByWindow=" + ((g & 512) != 0);
+                    + "|clipByViewport=" + ((g & 256) != 0) + "|clipByWindow=" + ((g & 512) != 0)
+                    + "|nodeTrackRecovery=" + ((g & 1024) != 0);
             case DRAW_APPLY -> "frame=" + a + "|applied=" + b + "|failedToApply=" + c
                     + "|skipped=" + d + "|awaitingResult=" + e + "|truncated=" + f + "|relocated=" + g;
             case ALIGN -> "frame=" + a + "|block=" + b + "|deltaXPx=" + c + "|deltaYPx=" + d

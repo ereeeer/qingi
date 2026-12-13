@@ -116,7 +116,7 @@ final class ReadingOverlay extends View {
 
     // The node is read off the UI thread. Pair with a draw BEFORE the IPC began, not with
     // the subsequently corrected placement. Time limits prevent comparing across a long gap.
-    void observeOriginal(TextRegion region, Rect target, Rect clip, long readStarted, long readReturned) {
+    void trackOriginal(TextRegion region, Rect target, Rect clip, long readStarted, long readReturned) {
         BlockState state = stateFor(region);
         // Capture the original before delayed group/layout events can discard it.
         if (moving && !region.fromImage && region.nodeId != 0 && target != null && clip != null
@@ -124,8 +124,13 @@ final class ReadingOverlay extends View {
                 && DirectPlacement.Source.validated(target.left, target.top, target.right, target.bottom,
                         clip.left, clip.top, clip.right, clip.bottom, region.bounds.left, region.bounds.right,
                         region.bounds.height(), readStarted, readReturned) != null) {
-            state.motion.original(target.top, readStarted);
+            state.motion.original(target.top, readStarted, readReturned);
         } else state.motion.breakLink();
+    }
+
+    void observeOriginal(TextRegion region, Rect target, Rect clip, long readStarted, long readReturned) {
+        trackOriginal(region, target, clip, readStarted, readReturned);
+        BlockState state = stateFor(region);
         if (target != null && clip != null && target.left >= clip.left && target.right <= clip.right
                 && readReturned >= readStarted && readReturned - readStarted <= 25_000_000L) {
             int edge = FinalPlacement.edge(target.top, target.bottom, clip.top, clip.bottom);
@@ -1476,7 +1481,8 @@ final class ReadingOverlay extends View {
         Sample last = state.last;
         long delta = last.frame == frameId - 1 && last.nanos != 0 ? (long) patch.region.bounds.top - last.y : Long.MIN_VALUE;
         int flags = (truncated ? 1 : 0) | (state.relocation ? 2 : 0) | (patch.complexClip ? 4 : 0)
-                | (patch.region.fromImage ? 8 : 0) | clipFlags;
+                | (patch.region.fromImage ? 8 : 0) | clipFlags
+                | (moving && !patch.region.fromImage && state.motion.recovered() ? 1024 : 0);
         if (state.relocation) frameCorrected++;
         if (frameApplied == 1 || state.relocation || last.mask != patch.mask || last.text != text || last.flags != flags
                 || drawSampleNanos - state.eventAt > 250_000_000L) {
