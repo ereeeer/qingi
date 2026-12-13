@@ -115,6 +115,16 @@ final class TranslationEngine {
     private int generation;
     private long retryAt;
 
+    private long scheduledQuota;
+    private final Runnable quotaWake = () -> {
+        scheduledQuota = 0;
+        if (online && !visibleRequests.isEmpty()) {
+            if (state == State.ERROR && SystemClock.uptimeMillis() >= retryAt) state = State.READY;
+            drain();
+            changed();
+        }
+    };
+
     void addListener(Listener listener) { listeners.add(listener); }
     void removeListener(Listener listener) { listeners.remove(listener); }
 
@@ -378,6 +388,8 @@ final class TranslationEngine {
     }
 
     void discardPending() {
+        main.removeCallbacks(quotaWake);
+        scheduledQuota = 0;
         visibleRequests.clear();
         queued.clear();
         prefetch.clear();
@@ -393,8 +405,22 @@ final class TranslationEngine {
         aheadWorking = null;
     }
 
+    private long quotaWait() {
+        return TranslationQueue.waitForQuota(SystemClock.uptimeMillis(), quotaRetryAt, onlineSourceHint,
+                target, !azureKey.isEmpty() || baidu.configured(), modelState(target) == State.READY);
+    }
+
     private void drain() {
         if (online) {
+            long wake = quotaWait();
+            if (wake != 0 && !queued.isEmpty()) {
+                if (scheduledQuota != wake) {
+                    main.removeCallbacks(quotaWake);
+                    scheduledQuota = wake;
+                    main.postAtTime(quotaWake, wake);
+                }
+                return;
+            }
             while (state == State.READY && onlineRequests.size() < ONLINE_BATCH_LIMIT && !queued.isEmpty()) {
                 List<String> batch = new ArrayList<>();
                 for (String text : queued) {
@@ -572,11 +598,13 @@ final class TranslationEngine {
                         String cacheKey = key(hint, to, true, text);
                         cache.put(cacheKey, result);
                         if (ahead && !result.equals(text)) noteAheadResult(text, cacheKey);
+                    } else if (rateLimited && quotaWait() != 0) {
+                        if (visibleRequests.contains(text)) queued.add(text);
                     } else failures.put(text, SystemClock.uptimeMillis());
                 }
                 DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.STALE_RESULT, offscreen);
                 if (!translated.values().isEmpty()) consecutiveFailures = 0;
-                if (!ahead && !needsTranslation.isEmpty() && translated.values().isEmpty() && ++consecutiveFailures >= 2) {
+                if (!ahead && !(rateLimited && quotaWait() != 0) && !needsTranslation.isEmpty() && translated.values().isEmpty() && ++consecutiveFailures >= 2) {
                     state = State.ERROR;
                     retryAt = SystemClock.uptimeMillis() + 3_000;
                 }

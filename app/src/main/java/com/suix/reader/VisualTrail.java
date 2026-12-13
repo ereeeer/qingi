@@ -15,7 +15,19 @@ final class VisualTrail {
         return 0;
     }
 
-    void clear() { count = 0; }
+    private long paintedAt;
+
+    void clear() { count = 0; paintedAt = 0; }
+
+    // A motion hint may be accepted yet never pass the placement and clipping gates.
+    // Only a rendered correction for the whole visible group may relax polling.
+    void rendered(int visible, int followed) {
+        paintedAt = visible > 0 && visible == followed ? latestAt() : 0;
+    }
+
+    boolean supportsPolling(long now) {
+        return paintedAt == latestAt() && fresh(now) && ScrollFollow.current(paintedAt, now, 16);
+    }
 
     void add(long from, long to, float dy) {
         if (from <= 0 || to <= from || to - from > 65 * MS || !Float.isFinite(dy)) { clear(); return; }

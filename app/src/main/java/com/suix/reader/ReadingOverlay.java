@@ -38,7 +38,7 @@ final class ReadingOverlay extends View {
     private boolean moving, firstPaintSaved;
     private final ScrollMotion motion = new ScrollMotion();
     private final VisualTrail visualTrail = new VisualTrail();
-    private int flowGroup;
+    private int flowGroup, flowPainted;
     private java.util.Set<BlockKey> flowKeys = java.util.Collections.emptySet();
     private Rect calibrationArea;
     private long calibrationAt;
@@ -220,10 +220,10 @@ final class ReadingOverlay extends View {
         for (TextRegion row : eligible) keys.add(BlockKey.of(row));
         flowKeys = keys;
         visualTrail.add(from, to, dy);
-        postInvalidateOnAnimation();
+        if (!patches.isEmpty()) postInvalidateOnAnimation();
     }
 
-    boolean hasFreshFlow(int group, long now) { return group == flowGroup && visualTrail.fresh(now); }
+    boolean hasFreshFlow(int group, long now) { return moving && !patches.isEmpty() && group == flowGroup && visualTrail.supportsPolling(now); }
 
     void clearFlow() { visualTrail.clear(); flowGroup = 0; flowKeys = java.util.Collections.emptySet(); }
 
@@ -351,6 +351,7 @@ final class ReadingOverlay extends View {
         } else if (moving) settleStarted = 0;
         this.moving = moving;
         usableScreen.set(viewport);
+        boolean hadPatches = !patches.isEmpty();
         patches.clear();
         List<LayoutKey> missing = new ArrayList<>();
         int rejected = 0, pendingLayout = 0, unavailablePosition = 0;
@@ -418,7 +419,9 @@ final class ReadingOverlay extends View {
         DIAG.pipeline(DiagnosticsRecorder.Pipeline.OVERLAY_COMMIT, elapsed, -1, -1, -1, elapsed, dropped);
         DIAG.overlay(scanNodeCount, scanFilteredCount, patches.size(), glyphFallback, backgroundFallback, 0,
                 0, rejected);
-        invalidate();
+        // Clear the previous frame once. While all translations are pending
+        // the next layout or result will invalidate the layer when ready.
+        if (hadPatches || !patches.isEmpty()) invalidate();
     }
 
     private synchronized void requestPreparation() {
@@ -612,7 +615,7 @@ final class ReadingOverlay extends View {
         if (patches.isEmpty()) {
             motion.clear();
             requestRefresh(false);
-            recordDraw(drawStarted, moving, 0, 0);
+            recordDraw(drawStarted, false, 0, 0);
             return;
         }
         getLocationOnScreen(origin);
@@ -644,6 +647,7 @@ final class ReadingOverlay extends View {
             patch.background = patch.baseBackground;
             patch.finalAt = patch.trustedAt;
             patch.exactAt = 0;
+            patch.flowTop = Integer.MIN_VALUE;
             TextRegion region = patch.region;
             if (!region.fromImage) {
                 DirectPlacement.Source direct = patch.state.direct;
@@ -684,7 +688,7 @@ final class ReadingOverlay extends View {
                 if (moving && region.group != 0 && region.group == flowGroup && region.clip != null
                         && flowKeys.contains(BlockKey.of(region))) {
                     int shift = visualTrail.trackedDisplacement(trustedAt, drawSampleNanos);
-                    if (shift != VisualTrail.UNTRACKED && visualTrail.latestAt() > trustedAt) {
+                    if (shift != 0 && shift != VisualTrail.UNTRACKED && visualTrail.latestAt() > trustedAt) {
                         drawRect.set(region.bounds);
                         drawRect.offset(0, shift);
                         if (Rect.intersects(drawRect, region.clip) && Rect.intersects(drawRect, usableScreen)
@@ -701,7 +705,7 @@ final class ReadingOverlay extends View {
                     patch.region = region.atPosition(drawRect, region.clip);
                     patch.background = shader(patch.region);
                     region = patch.region;
-                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_DRAW_FOLLOW, 1);
+                    patch.flowTop = region.bounds.top;
                 }
                 boolean changed = patch.state.evidence.reasonChanged(gate);
                 if (gate != FinalPlacement.SHOW) {
@@ -755,6 +759,8 @@ final class ReadingOverlay extends View {
         // Collect corrected node/flow coordinates first. Place each paragraph
         // exactly once, then clip the resulting position, including at screen edges.
         if (moving) motion.finish();
+        int flowVisible = 0;
+        flowPainted = 0;
         for (Patch patch : patches) {
             TextRegion region = patch.region;
             if (moving && !region.fromImage) {
@@ -775,6 +781,7 @@ final class ReadingOverlay extends View {
                 frameSkipped++;
                 continue;
             }
+            if (moving && flowGroup != 0 && region.group == flowGroup && !region.fromImage) flowVisible++;
             candidates.add(patch);
         }
         for (Patch patch : candidates) {
@@ -818,6 +825,7 @@ final class ReadingOverlay extends View {
             }
         }
         canvas.restoreToCount(checkpoint);
+        visualTrail.rendered(flowVisible, flowPainted);
         requestRefresh(moving);
         recordDraw(drawStarted, moving, frameApplied, protectedAreas.size());
         if (frameApplied > 0 && !firstPaintSaved) {
@@ -1430,6 +1438,10 @@ final class ReadingOverlay extends View {
                 patch.state.paintedAt = drawSampleNanos;
             }
             frameApplied++;
+            if (patch.flowTop != Integer.MIN_VALUE && patch.flowTop == patch.region.bounds.top) {
+                flowPainted++;
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_DRAW_FOLLOW, 1);
+            }
             if (truncated) frameClipped++;
             recordBlock(patch, text, truncated, clipFlags);
         } else {
@@ -1510,6 +1522,7 @@ final class ReadingOverlay extends View {
         final DrawPlan plan = new DrawPlan();
         final Rect visibleSource = new Rect();
         long exactAt, finalAt;
+        int flowTop;
         TextRegion baseRegion;
         TextRegion region;
         final Fitted fitted;
