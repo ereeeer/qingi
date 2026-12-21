@@ -2,7 +2,6 @@ package com.qingyi.translator.translation;
 
 import java.util.Collections;
 import java.util.List;
-import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
 import static org.junit.Assert.*;
@@ -11,9 +10,7 @@ public class TranslationCoordinatorTest {
     private static final List<String> KEYS = List.of("Post", "Follow", "Back");
 
     private String response(String content) {
-        JSONObject message = new JSONObject().put("content", content);
-        JSONObject choice = new JSONObject().put("message", message);
-        return new JSONObject().put("choices", new JSONArray().put(choice)).toString();
+        return "{\"choices\":[{\"message\":{\"content\":" + JSONObject.quote(content) + "}}]}";
     }
 
     @Test public void preservesIdsAcrossFencedOutOfOrderPartialReply() {
