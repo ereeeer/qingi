@@ -120,10 +120,7 @@ final class ScrollPrediction {
         return yRender;
     }
 
-    // Keep a full sampling window for delayed accessibility observations.
-    // Fade the displayed offset from the last measurement, never per redraw.
-    private static final double HOLD_SEC = 0.050;
-    private static final double HALF_LIFE_SEC = 0.008;
+    // A late node is not a reverse. Hold the published offset, then drop it.
     private static final double EXPIRE_SEC = 0.120;
 
     float coastBetweenSamples(double nowSec, float frameIntervalSec) {
@@ -133,13 +130,15 @@ final class ScrollPrediction {
         }
         double gap = nowSec - lastTsSec;
         if (gap >= EXPIRE_SEC) {
-            smoothV = smoothA = lastResidual = heldOffset = heldLead = 0f;
+            smoothV = smoothA = lastResidual = heldOffset = heldLead = lastPredDeltaY = 0f;
+            yRender = yContent;
+            return yRender;
         }
-        // Never reconstruct a pre-correction position on a redraw without new evidence.
-        float weight = gap <= HOLD_SEC ? 1f
-                : (float) Math.pow(0.5, (gap - HOLD_SEC) / HALF_LIFE_SEC);
-        lastPredDeltaY = heldLead * weight;
-        yRender = yContent + heldOffset * weight;
+        // Hold the corrected offset. Rebuilding the lead undoes the anchor, and
+        // fading it after 50 ms walks every block backward (device log frame 934
+        // and 1385, -13 px) before the late node arrives.
+        lastPredDeltaY = heldLead;
+        yRender = yContent + heldOffset;
         return yRender;
     }
 

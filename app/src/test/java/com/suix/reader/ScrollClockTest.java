@@ -35,11 +35,11 @@ public class ScrollClockTest {
             prediction.onScrollSample(1.0 + i / 120.0, 8f, 1f / 120);
         }
         float lead = Math.abs(prediction.lastPredDeltaY());
+        float held = prediction.yRender();
         assertTrue(lead > 1f);
-        prediction.coastBetweenSamples(1.0 + 20 / 120.0 + 0.05, 1f / 120);
-        assertTrue(Math.abs(prediction.lastPredDeltaY()) < lead * 0.5f);
-        prediction.coastBetweenSamples(1.0 + 20 / 120.0 + 0.10, 1f / 120);
-        prediction.coastBetweenSamples(1.0 + 20 / 120.0 + 0.15, 1f / 120);
+        assertEquals(held, prediction.coastBetweenSamples(1.0 + 19 / 120.0 + 0.05, 1f / 120), 0.001f);
+        assertEquals(held, prediction.coastBetweenSamples(1.0 + 19 / 120.0 + 0.10, 1f / 120), 0.001f);
+        assertEquals(prediction.yContent(), prediction.coastBetweenSamples(1.0 + 19 / 120.0 + 0.15, 1f / 120), 0.001f);
         assertEquals(0f, prediction.smoothV(), 0.01f);
         assertEquals(0f, prediction.lastPredDeltaY(), 0.01f);
     }
@@ -47,12 +47,10 @@ public class ScrollClockTest {
     @Test public void extraRedrawsDoNotAccelerateStaleLeadDecay() {
         ScrollPrediction p = new ScrollPrediction();
         for (int i = 0; i <= 20; i++) p.onScrollSample(1 + i * 0.01, 10, 0.01f);
-        float start = p.lastPredDeltaY();
-        p.coastBetweenSamples(1.248, 0.01f);
-        assertEquals(start, p.lastPredDeltaY(), 0.001f);
-        float once = p.coastBetweenSamples(1.264, 0.01f);
-        assertTrue(p.lastPredDeltaY() > 0 && p.lastPredDeltaY() < start);
-        assertEquals(once, p.coastBetweenSamples(1.264, 0.01f), 0.001f);
+        float start = p.yRender();
+        assertEquals(start, p.coastBetweenSamples(1.248, 0.01f), 0.001f);
+        assertEquals(start, p.coastBetweenSamples(1.264, 0.01f), 0.001f);
+        assertEquals(start, p.coastBetweenSamples(1.264, 0.01f), 0.001f);
         assertEquals(p.yContent(), p.coastBetweenSamples(1.35, 0.01f), 0.001f);
     }
 
@@ -67,8 +65,7 @@ public class ScrollClockTest {
             assertTrue(Math.abs(corrected - anchor) > 1f);
             for (int i = 1; i <= 6; i++)
                 assertEquals(corrected, p.coastBetweenSamples(0.12 + i * 0.008, 0.008f), 0.001f);
-            float fading = p.coastBetweenSamples(0.18, 0.008f);
-            assertTrue(Math.abs(fading - anchor) < Math.abs(corrected - anchor));
+            assertEquals(corrected, p.coastBetweenSamples(0.18, 0.008f), 0.001f);
             assertEquals(anchor, p.coastBetweenSamples(0.25, 0.008f), 0.001f);
         }
     }

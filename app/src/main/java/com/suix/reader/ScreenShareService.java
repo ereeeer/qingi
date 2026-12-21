@@ -33,7 +33,12 @@ public final class ScreenShareService extends Service {
     interface FlowListener { void step(int epoch, int window, long from, long to, float dy); }
     static FlowListener flowListener;
     record Reference(int epoch, int window, int width, int height, long at,
-                     int left, int top, int right, int bottom, byte[] pixels) {}
+                     int left, int top, int right, int bottom, byte[] pixels, int[] occluded) {
+        Reference(int epoch, int window, int width, int height, long at,
+                  int left, int top, int right, int bottom, byte[] pixels) {
+            this(epoch, window, width, height, at, left, top, right, bottom, pixels, null);
+        }
+    }
     static volatile Reference reference;
     private static volatile long sourceFence;
     static void clearReference() { reference = null; sourceFence++; }
@@ -244,14 +249,15 @@ public final class ScreenShareService extends Service {
     }
 
     private static boolean exactSource(Reference ref, byte[] frame) {
-        return ContinuousMotion.sameSource(ref.pixels, frame)
-                && ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom);
+        return ContinuousMotion.sameSource(ref.pixels, frame, ref.occluded)
+                && ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom, ref.occluded);
     }
 
     private boolean calibrate(Reference ref, byte[] frame, long stamp, long now) {
         if (!exactSource(ref, frame)) {
             if (Math.abs(ref.at - stamp) > 100_000_000L
-                    || !ContinuousMotion.shiftedSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom))
+                    || !ContinuousMotion.shiftedSource(ref.pixels, frame,
+                            ref.left, ref.top, ref.right, ref.bottom, ref.occluded))
                 return false;
             DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_SHIFT_MATCH, 1);
         }

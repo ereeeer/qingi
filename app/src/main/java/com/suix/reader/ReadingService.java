@@ -2446,7 +2446,8 @@ public final class ReadingService extends AccessibilityService
         if (id >= 0 && secureWindow == id) return;
         boolean ready = id >= 0 && verifiedWindow == id && !capturing && !shareReferenceInFlight;
         Rect frame = new Rect(viewport);
-        Rect roi = ready ? referenceReadingArea(frame) : null;
+        List<ShareCalibration.Box> coveredOverlays = ready ? coveredOverlayBoxes(frame) : Collections.emptyList();
+        Rect roi = ready ? referenceReadingArea(frame, coveredOverlays) : null;
         if (!ready || roi == null || !ShareBootstrap.due(shareReferenceAttempt, now)
                 || !ShareBootstrap.due(lastCapture, now)) {
             if (now < shareBootstrapUntil) {
@@ -2477,7 +2478,7 @@ public final class ReadingService extends AccessibilityService
                         Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                         if (hardware != null) try {
                             Bitmap bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false);
-                            if (bitmap != null) try { readyReference = sourceReference(bitmap, frame, roi, epoch, id, capturedAt); }
+                            if (bitmap != null) try { readyReference = sourceReference(bitmap, frame, roi, coveredOverlays, epoch, id, capturedAt); }
                             finally { bitmap.recycle(); }
                         } finally { hardware.recycle(); }
                     } catch (RuntimeException unavailable) {
@@ -2645,8 +2646,9 @@ public final class ReadingService extends AccessibilityService
             return;
         }
         List<TextRegion> nativeSnapshot = visible;
-        Rect flowRect = ScreenShareService.active && verifiedWindow == id && secureWindow != id
-                ? referenceReadingArea(frame) : null;
+        boolean shareActive = ScreenShareService.active && verifiedWindow == id && secureWindow != id;
+        List<ShareCalibration.Box> coveredOverlays = shareActive ? coveredOverlayBoxes(frame) : Collections.emptyList();
+        Rect flowRect = shareActive ? referenceReadingArea(frame, coveredOverlays) : null;
         if (ScreenShareService.active && flowRect == null)
             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_NO_TRUSTED_ROI, 1);
         int flowEpoch = windowEpoch;
@@ -2671,7 +2673,7 @@ public final class ReadingService extends AccessibilityService
                     handler.post(() -> capturing = false);
                     return;
                 }
-                ScreenShareService.Reference shareRef = sourceReference(bitmap, frame, flowRect, flowEpoch, id, capturedAt);
+                ScreenShareService.Reference shareRef = sourceReference(bitmap, frame, flowRect, coveredOverlays, flowEpoch, id, capturedAt);
                 VisualResult visual = matchVisual(bitmap, frame, visualRows, snapshotStarted);
                 handler.post(() -> {
                     if (id == windowId && !ocrStale(version, capturedMotion)) {
@@ -2704,14 +2706,38 @@ public final class ReadingService extends AccessibilityService
         });
     }
 
-    private Rect referenceReadingArea(Rect frame) {
+    private List<ShareCalibration.Box> coveredOverlayBoxes(Rect frame) {
+        if (overlay == null || !overlay.hasTranslations() || frame == null || frame.isEmpty()) {
+            return Collections.emptyList();
+        }
+        boolean online = SettingsStore.online(this);
+        boolean useBergamot = !online && settings != null && settings.getBoolean(SettingsStore.BERGAMOT, false);
+        String from = SettingsStore.source(this);
+        String to = SettingsStore.target(this);
+        List<ShareCalibration.Box> covered = new ArrayList<>();
+        for (TextRegion row : visible) {
+            if (translator.cachedForDisplay(from, to, online, useBergamot, row.source) == null) continue;
+            Rect mask = new Rect(row.cover);
+            if (row.clip != null && !mask.intersect(row.clip)) continue;
+            if (mask.intersect(frame)) {
+                covered.add(new ShareCalibration.Box(mask.left, mask.top, mask.right, mask.bottom));
+            }
+        }
+        for (TextRegion row : imageText) {
+            if (translator.cachedForDisplay(from, to, online, useBergamot, row.source) == null) continue;
+            Rect mask = new Rect(row.cover);
+            if (mask.intersect(frame)) {
+                covered.add(new ShareCalibration.Box(mask.left, mask.top, mask.right, mask.bottom));
+            }
+        }
+        return covered;
+    }
+
+    private Rect referenceReadingArea(Rect frame, List<ShareCalibration.Box> coveredOverlays) {
         long now = SystemClock.elapsedRealtimeNanos();
-        Rect drawn = overlay == null ? null : overlay.calibrationArea(now);
-        if (drawn != null && drawn.intersect(frame) && drawn.height() >= 100 && drawn.width() >= frame.width() / 3)
-            return drawn;
-        // Don't need a translated frame to confirm the selected app. A recently
-        // refreshed original node supplies the same local evidence when layout is pending.
-        Rect area = null;
+        // Prefer an unoccluded region of the target window so MediaProjection (which includes
+        // ReadingOverlay) and takeScreenshotOfWindow (target app only) compare identical pixels.
+        Rect nativeFallback = null;
         for (TextRegion row : visible) {
             LiveAnchor a = anchors.get(RegionKey.of(row));
             if (row.fromImage || a == null || a.node == null || a.pending || a.guard.hidden()
@@ -2719,11 +2745,26 @@ public final class ReadingService extends AccessibilityService
             Rect candidate = new Rect(row.bounds);
             if (!candidate.intersect(frame) || row.clip == null || !candidate.intersect(row.clip)
                     || candidate.width() < frame.width() / 3 || candidate.height() < 100) continue;
-            if (area == null || (long) candidate.width() * candidate.height() > (long) area.width() * area.height())
-                area = candidate;
+            if (nativeFallback == null
+                    || (long) candidate.width() * candidate.height() > (long) nativeFallback.width() * nativeFallback.height()) {
+                nativeFallback = candidate;
+            }
         }
-        if (area != null) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_REFERENCE_NATIVE, 1);
-        return area;
+        ShareCalibration.Box fallbackBox = nativeFallback != null
+                ? new ShareCalibration.Box(nativeFallback.left, nativeFallback.top, nativeFallback.right, nativeFallback.bottom)
+                : null;
+        if (fallbackBox == null && overlay != null) {
+            Rect drawn = overlay.calibrationArea(now);
+            if (drawn != null && drawn.intersect(frame) && drawn.height() >= 100 && drawn.width() >= frame.width() / 3) {
+                fallbackBox = new ShareCalibration.Box(drawn.left, drawn.top, drawn.right, drawn.bottom);
+            }
+        }
+        ShareCalibration.Box chosen = ShareCalibration.selectUnoccludedRoi(
+                new ShareCalibration.Box(frame.left, frame.top, frame.right, frame.bottom),
+                coveredOverlays, fallbackBox);
+        if (chosen == null) return null;
+        if (nativeFallback != null) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_REFERENCE_NATIVE, 1);
+        return new Rect(chosen.left(), chosen.top(), chosen.right(), chosen.bottom());
     }
 
     private static long screenshotCaptureTime(ScreenshotResult result) {
@@ -2731,8 +2772,9 @@ public final class ReadingService extends AccessibilityService
                 SystemClock.elapsedRealtimeNanos());
     }
 
-    private static ScreenShareService.Reference sourceReference(Bitmap bitmap, Rect frame, Rect roi, int epoch, int id,
-                                                                 long capturedAt) {
+    private static ScreenShareService.Reference sourceReference(Bitmap bitmap, Rect frame, Rect roi,
+                                                                 List<ShareCalibration.Box> coveredOverlays,
+                                                                 int epoch, int id, long capturedAt) {
         if (roi == null || capturedAt == 0) return null;
         if (!FrameSampling.sameAspect(bitmap.getWidth(), bitmap.getHeight(), frame.width(), frame.height())
                 || !roi.intersect(frame) || roi.height() < 100 || roi.width() < frame.width() / 3) {
@@ -2754,10 +2796,13 @@ public final class ReadingService extends AccessibilityService
                 }
             }
         } finally { if (reduced != bitmap) reduced.recycle(); }
+        int[] occluded = ShareCalibration.toExcludedGrid(
+                new ShareCalibration.Box(frame.left, frame.top, frame.right, frame.bottom),
+                coveredOverlays, w, h);
         return new ScreenShareService.Reference(epoch, id, frame.width(), frame.height(),
                 capturedAt, (roi.left-frame.left)*w/frame.width(),
                 (roi.top-frame.top)*h/frame.height(), (roi.right-frame.left)*w/frame.width(),
-                (roi.bottom-frame.top)*h/frame.height(), shade);
+                (roi.bottom-frame.top)*h/frame.height(), shade, occluded);
     }
 
     private void applyImage(Bitmap bitmap, int version, int id, Rect frame, String from, String to,
