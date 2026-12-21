@@ -44,7 +44,39 @@ jobs:
             python3 tools/scroll_report.py --help >/dev/null
           fi
 
+      - name: Check signing configuration
+        id: signing
+        env:
+          STORE: ${{ secrets.QINGYI_KEYSTORE_B64 }}
+          PASS: ${{ secrets.QINGYI_KEYSTORE_PASS }}
+          ALIAS: ${{ secrets.QINGYI_KEY_ALIAS }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && -n "$STORE" && -n "$PASS" && -n "$ALIAS" ]]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assemble unsigned release for offline signing
+        if: steps.signing.outputs.ready == 'false'
+        run: |
+          bash ./gradlew --no-daemon assembleRelease
+          sha256sum app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: Save unsigned APK for offline signing
+        if: steps.signing.outputs.ready == 'false'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Qingyi-unsigned-for-signing
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Run unit tests
+        run: bash ./gradlew --no-daemon testReleaseUnitTest
+
       - name: Restore solidified signing keystore from Secrets
+        if: steps.signing.outputs.ready == 'true'
         env:
           KEYSTORE_B64: ${{ secrets.QINGYI_KEYSTORE_B64 }}
         run: |
@@ -57,16 +89,18 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keystore"
           printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/keystore/qingyi-release.p12"
 
-      - name: Run unit tests & assemble signed Release APK
+      - name: Assemble signed Release APK
+        if: steps.signing.outputs.ready == 'true'
         env:
           QINGYI_KEYSTORE_PATH: ${{ runner.temp }}/keystore/qingyi-release.p12
           QINGYI_KEYSTORE_PASS: ${{ secrets.QINGYI_KEYSTORE_PASS }}
           QINGYI_KEY_ALIAS: ${{ secrets.QINGYI_KEY_ALIAS }}
           QINGYI_KEY_PASS: ${{ secrets.QINGYI_KEY_PASS }}
         run: |
-          bash ./gradlew --no-daemon testReleaseUnitTest assembleRelease --stacktrace
+          bash ./gradlew --no-daemon assembleRelease --stacktrace
 
       - name: Verify fixed package name, monotonic versionCode, ABI & pinned SHA-256 signature
+        if: steps.signing.outputs.ready == 'true'
         run: |
           APK="app/build/outputs/apk/release/app-release.apk"
           EXPECTED_SHA256="$(tr -d '[:space:]:' < keystore/CERT-SHA256.txt | tr '[:lower:]' '[:upper:]')"
@@ -93,6 +127,7 @@ jobs:
           cp "$APK" "dist/Qingyi-v0.1.${GITHUB_RUN_NUMBER}-vc${VERSION_CODE}-arm64.apk"
 
       - name: Upload signed APK artifact
+        if: steps.signing.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Qingyi-signed-release-apk
