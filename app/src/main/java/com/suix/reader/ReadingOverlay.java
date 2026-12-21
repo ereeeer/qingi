@@ -961,7 +961,7 @@ final class ReadingOverlay extends View {
                 // Gemini: predictionError = pre-blend |yAnchor - yPred|, not post-blend remaining.
                 float preBlendPredY = motion.lastAnchorY() - motion.lastPredictionResidual();
                 DIAG.scroll(DiagnosticsRecorder.Phase.UNKNOWN, displayHz,
-                        Math.round(Math.abs(motion.lastPredictionResidual())),
+                        -1, // Duration unknown. The residual is already recorded in pixels.
                         0, preBlendPredY, true, 0, motion.lastAnchorY(), 0, true);
             } else if (motion.lastPredictedY() != 0 || lastPredDeltaY != 0) {
                 DIAG.scroll(DiagnosticsRecorder.Phase.UNKNOWN, displayHz, 0,
@@ -1076,16 +1076,11 @@ final class ReadingOverlay extends View {
                 }
                 continue;
             }
+            // Preflight once, before committing the mask. An unreadable layout
+            // must not erase the source or invalidate the last good motion sample.
             if (patch.plan.active && hasPaintableText(canvas, patch, i) && hasCoverableSource(canvas, patch)) {
                 drawMask(canvas, patch);
-            } else if (patch.plan.active && hasCoverableSource(canvas, patch)) {
-                // 稳定优先：文字这一帧排不下时，遮罩仍然盖住原文，绝不露原文闪一下。
-                // plan 保持活跃，下一帧文字能排就恢复；译文最多短暂缺字，不会闪回原文。
-                drawMask(canvas, patch);
-                frameFailed++;
-                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.BLANK_MASK_AVOIDED, 1);
             } else {
-                // 原文不可见或不可盖：没有原文可闪，保持原样。
                 patch.plan.active = false;
                 patch.mask = 0;
                 frameFailed++;
@@ -1095,10 +1090,9 @@ final class ReadingOverlay extends View {
         for (int i = 0; i < onScreen.size(); i++) {
             Patch patch = onScreen.get(i);
             if (patch.coverOnly) continue;
-            if (patch.plan.active && patch.mask != 0 && hasPaintableText(canvas, patch, i)) {
+            if (patch.plan.active && patch.mask != 0) {
                 drawTranslation(canvas, patch, i);
-            }
-            else if (patch.plan.active) {
+            } else if (patch.plan.active) {
                 ApplyFailure.Reason why = patch.state.lastApplyFailure == ApplyFailure.Reason.NONE
                         ? ApplyFailure.Reason.NO_ANCHOR : patch.state.lastApplyFailure;
                 if (ApplyFailure.shouldDefer(why) && patch.state.applyDeferSince == 0) {

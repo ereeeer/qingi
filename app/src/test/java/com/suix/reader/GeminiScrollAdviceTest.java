@@ -474,4 +474,67 @@ public class GeminiScrollAdviceTest {
         assertTrue("post-blend remaining must be smaller than pre-blend when blend>0",
                 postBlend <= Math.abs(residual) + 0.05f);
     }
+
+    @Test public void extremeStepRespectsPredictionLimit() {
+        ScrollPrediction p = new ScrollPrediction();
+        p.seedAbsolute(1000f);
+        float dt = 1f / 120f;
+        p.onScrollSample(dt, -4000f, dt);
+        assertEquals(-ScrollPrediction.PRED_DELTA_CLAMP, p.lastPredDeltaY(), 0.001f);
+        assertEquals(-ScrollPrediction.PRED_DELTA_CLAMP, p.drawOffset(p.yContent()), 0.001f);
+    }
+
+    @Test public void recoveryJumpLandsOnTargetWithoutStuckOvershoot() {
+        final long MS = 1_000_000L;
+        ScrollMotion motion = new ScrollMotion();
+        ScrollMotion.Row a = new ScrollMotion.Row(), b = new ScrollMotion.Row();
+        motion.begin(100 * MS, 120);
+        motion.add(a, 5, 900, 100 * MS, true);
+        motion.add(b, 5, 1300, 100 * MS, true);
+        motion.finish();
+
+        // Two corroborated rows recover a -308px fling jump (build #81 frame 14948 pattern)
+        a.original(700, 110 * MS);
+        b.original(992, 124 * MS);
+        motion.begin(125 * MS, 120);
+        motion.add(a, 5, 900, 100 * MS, false);
+        motion.add(b, 5, 1300, 100 * MS, false);
+        motion.finish();
+        assertEquals(1, motion.flingPages());
+        assertEquals("recovery jump must not invent forward overshoot", 0, motion.predictionCoastPx());
+        assertEquals(b.shown(), b.drawY());
+
+        // Subsequent missing-sample frames must stay landed at 0 offset, never stuck at -52px
+        for (int k = 1; k <= 16; k++) {
+            long t = (125 + k * 8L) * MS;
+            motion.begin(t, 120);
+            motion.add(a, 5, 900, 100 * MS, false);
+            motion.add(b, 5, 1300, 100 * MS, false);
+            motion.finish();
+            assertEquals("no stuck coast after recovery at frame +" + k, 0, motion.predictionCoastPx());
+            assertEquals(b.shown(), b.drawY());
+        }
+    }
+
+    @Test public void scrollGroupsConsumesAnchorResidualOnceAndClearsOnIdle() throws Exception {
+        long before = predictionErrorSamples();
+        ScrollGroups groups = new ScrollGroups();
+        groups.diagnosticsSettings(120);
+        groups.predictionSnapshot(-173.924f, true, -40f, 133.924f);
+        groups.scrolling(1000);
+        groups.scrolling(1200);
+        groups.scrolling(1400);
+        groups.reportIdle(2000);
+        assertEquals("anchor residual must be logged once, not replayed on periodic/idle reports",
+                1L, predictionErrorSamples() - before);
+    }
+
+    private static long predictionErrorSamples() throws Exception {
+        java.io.StringWriter writer = new java.io.StringWriter();
+        DiagnosticsRecorder.INSTANCE.writeReport(writer, 120);
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("predictionErrorSamples=(\\d+)")
+                .matcher(writer.toString());
+        assertTrue(m.find());
+        return Long.parseLong(m.group(1));
+    }
 }

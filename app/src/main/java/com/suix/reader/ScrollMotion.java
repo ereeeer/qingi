@@ -431,15 +431,15 @@ final class ScrollMotion {
             row.pendingAt = 0;
             row.shown = row.target;
         }
-        // Gemini: relay/recover/recoverFling used to return before drawCoast update,
-        // leaving a stale coast on screen — refresh prediction coast on this path.
-        boolean verifiedAnchor = false;
-        for (int i = 0; i < page.rows.size(); i++) {
-            Row row = page.rows.get(i);
-            if (row.fresh && row.verified) verifiedAnchor = true;
-        }
-        // Recovery is driven by original-position observations, so it is a real sample.
-        updatePredictionCoast(page, step, verifiedAnchor, true);
+        // Stability over speculative lead: a catch-up recovery jump (relay/recover/recoverFling)
+        // is not a regular 1-frame velocity sample. Re-seed at the recovered origin with zero
+        // forward lead so large jumps (e.g. -308px) never freeze a stale overshoot on screen.
+        long measuredOrigin = page.axis.originY();
+        page.prediction.seedAbsolute(measuredOrigin);
+        page.drawCoast = 0;
+        lastPredDeltaY = 0f;
+        lastPredictedY = measuredOrigin;
+        lastCoastPx = 0;
         if (step != 0) recoveredPages++;
     }
 

@@ -17,6 +17,7 @@ final class ScrollGroups {
     void clear() {
         touchStarted = touchEnded = eventAt = reportedAt = 0;
         predictedX = predictedY = anchorX = anchorY = 0;
+        predictionResidual = 0;
         hasAnchor = false;
         reportIdle(0);
     }
@@ -44,6 +45,8 @@ final class ScrollGroups {
     void reportIdle(long now) {
         if (phase == DiagnosticsRecorder.Phase.IDLE || ScrollMath.moving(eventAt, now)) return;
         phase = DiagnosticsRecorder.Phase.IDLE;
+        hasAnchor = false;
+        predictionResidual = 0f;
         report();
     }
 
@@ -61,9 +64,12 @@ final class ScrollGroups {
 
     private void report() {
         // Log pre-blend prediction when residual is known so avgPredictionErrorPx = |yAnchor-yPred|.
+        // Consume each anchor snapshot once so periodic/idle reports never replay a stale residual.
         float predY = hasAnchor ? anchorY - predictionResidual : predictedY;
-        int compensationMs = Math.round(Math.abs(hasAnchor ? predictionResidual : 0f));
+        int compensationMs = -1; // No duration measured. Prediction error is in pixels.
         DiagnosticsRecorder.INSTANCE.scroll(phase, diagnosticHz, compensationMs,
                 predictedX, predY, hasAnchor, anchorX, anchorY, 0, true);
+        hasAnchor = false;
+        predictionResidual = 0f;
     }
 }

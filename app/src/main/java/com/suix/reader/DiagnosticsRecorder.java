@@ -681,7 +681,7 @@ final class DiagnosticsRecorder {
             case PIPELINE -> "stage=" + PIPELINES[(int) a] + "|pipelineTotalMs=" + decimal(b) + "|scanMs=" + decimal(c)
                     + "|screenshotPickMs=" + decimal(d) + "|ocrMs=" + decimal(e)
                     + "|layoutMs=" + decimal(f) + "|droppedStaleTasks=" + g + "|foregroundMs=" + decimal(h);
-            case SCROLL -> "scrollPhase=" + PHASES[(int) a] + "|refreshRateHz=" + b + "|compensationMs=" + c
+            case SCROLL -> "scrollPhase=" + PHASES[(int) a] + "|refreshRateHz=" + b + (c < 0 ? "" : "|compensationMs=" + c)
                     + "|predictedOffsetPx=" + decimal(d) + "|actualAnchorOffsetPx=" + decimal(e)
                     + "|errorPx=" + decimal(f) + "|staleGhostEvicted=" + g
                     + "|drawnYPx=" + signedDecimal(h) + "|anchorYPx=" + signedDecimal(i);

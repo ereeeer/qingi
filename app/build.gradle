@@ -15,7 +15,7 @@ android {
         minSdk 26
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 85
+        versionCode (85 + (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInteger())
         versionName '2.73'
         if (providers.gradleProperty("phoneApk").isPresent()) {
             ndk { abiFilters 'arm64-v8a' }
@@ -25,8 +25,9 @@ android {
     buildTypes {
         debug {
             if (providers.gradleProperty('cardTrialPreview').isPresent()) {
+                def run = System.getenv("GITHUB_RUN_NUMBER") ?: "local"
                 applicationIdSuffix '.ui270'
-                versionNameSuffix("-dual-" + (System.getenv("GITHUB_RUN_NUMBER") ?: "local"))
+                versionNameSuffix("-dual-${run}")
                 resValue 'string', 'app_name', '轻译 2.73'
             } else if (providers.gradleProperty('scrollTrialPreview').isPresent()) {
                 applicationIdSuffix '.scrolltrial20261213'
