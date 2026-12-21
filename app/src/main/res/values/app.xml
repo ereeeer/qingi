@@ -1,5 +1,6 @@
 <resources>
     <string name="app_name">轻译</string>
+    <string name="custom_api">使用自定义 AI 接口</string>
     <string name="disclosure">轻译通过无障碍服务读取所选应用的可见文字和位置，在本机截取该窗口以匹配文字颜色和底色。截图不保存、不上传。默认在本机翻译。仅经本次确认，候选英文才会发给指定的 AI 服务。密码框和已识别的敏感页面会跳过，请避免在隐私页面使用。</string>
     <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>

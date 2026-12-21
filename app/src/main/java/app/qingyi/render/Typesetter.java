@@ -1,8 +1,15 @@
 package app.qingyi.render;
 
 import android.graphics.*;
+import android.graphics.text.LineBreaker;
 import android.hardware.HardwareBuffer;
+import android.hardware.SyncFence;
 import android.text.*;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import app.qingyi.tracking.Box;
 
 /** One immutable buffer contains both cover and glyphs. No partial layouts. */
@@ -26,7 +33,7 @@ public final class Typesetter {
             StaticLayout layout = StaticLayout.Builder.obtain(text,0,text.length(),paint,width)
                     .setIncludePad(false).setUseLineSpacingFromFallbacks(true)
                     .setAlignment(style.centered() ? Layout.Alignment.ALIGN_CENTER : Layout.Alignment.ALIGN_NORMAL)
-                    .setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE)
+                    .setBreakStrategy(LineBreaker.BREAK_STRATEGY_SIMPLE)
                     .build();
             boolean fits = layout.getHeight() <= height &&
                     layout.getLineEnd(layout.getLineCount()-1) == text.length();
@@ -36,17 +43,42 @@ public final class Typesetter {
             else hi = size - 1;
         }
         if (best == null) return null;
-        Bitmap bitmap = Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-        try {
-            Canvas canvas = new Canvas(bitmap);
-            canvas.drawColor(style.paper());
-            canvas.translate(0,(height-best.getHeight())/2f);
-            best.draw(canvas);
-            Bitmap gpu = bitmap.copy(Bitmap.Config.HARDWARE,false);
-            if (gpu == null) return null;
-            try { return new Patch(box,gpu.getHardwareBuffer()); }
-            finally { gpu.recycle(); }
-        } finally { bitmap.recycle(); }
+        // Bitmap.Config.HARDWARE does not guarantee COMPOSER_OVERLAY usage.
+        // Allocate for both hardware composition and GPU composition explicitly.
+        long usage = HardwareBuffer.USAGE_COMPOSER_OVERLAY | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+                | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT;
+        if (!HardwareBuffer.isSupported(width,height,HardwareBuffer.RGBA_8888,1,usage)) return null;
+        HardwareBuffer buffer = HardwareBuffer.create(width,height,HardwareBuffer.RGBA_8888,1,usage);
+        boolean delivered = false;
+        try (HardwareBufferRenderer renderer = new HardwareBufferRenderer(buffer)) {
+            RenderNode node = new RenderNode("paragraph");
+            node.setPosition(0,0,width,height);
+            Canvas canvas = node.beginRecording();
+            try {
+                canvas.drawColor(style.paper());
+                canvas.translate(0,(height-best.getHeight())/2f);
+                best.draw(canvas);
+            } finally { node.endRecording(); }
+            renderer.setContentRoot(node);
+            CompletableFuture<HardwareBufferRenderer.RenderResult> completed = new CompletableFuture<>();
+            renderer.obtainRenderRequest().draw(Runnable::run, result -> {
+                if (!completed.complete(result)) result.getFence().close();
+            });
+            HardwareBufferRenderer.RenderResult result;
+            try {
+                result = completed.get(3,TimeUnit.SECONDS);
+            } catch (TimeoutException | ExecutionException | InterruptedException interrupted) {
+                if (interrupted instanceof InterruptedException) Thread.currentThread().interrupt();
+                if (!completed.cancel(false)) completed.thenAccept(r -> r.getFence().close());
+                return null;
+            }
+            try (SyncFence fence = result.getFence()) {
+                if (result.getStatus() != HardwareBufferRenderer.RenderResult.SUCCESS
+                        || (fence.isValid() && !fence.await(Duration.ofSeconds(2)))) return null;
+            }
+            delivered = true;
+            return new Patch(box,buffer);
+        } finally { if (!delivered) buffer.close(); }
     }
     private Typesetter() {}
 }

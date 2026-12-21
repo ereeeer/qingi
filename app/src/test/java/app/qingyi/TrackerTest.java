@@ -32,6 +32,14 @@ public class TrackerTest {
         assertEquals(new Box(20,4,480,104),measure(clipped).get(0).whole());
         assertTrue(measure().isEmpty());
     }
+    @Test public void providerReportingOnlyVisibleSizeDoesNotReflowTheParagraph() {
+        measure(row(key,100));
+        Reading clipped = new Reading(key,new Box(20,80,480,114),viewport,34);
+        Anchor a = measure(clipped).get(0);
+        assertEquals(14,a.whole().top());
+        assertEquals(100,a.whole().height());
+        assertEquals(34,a.visible().height());
+    }
     @Test public void fixedHeaderAndScrollingBodyMoveIndependently() {
         Key header = new Key("fixed","What a lovely day.");
         for (int y : new int[]{280,187,201,205}) {

@@ -35,3 +35,7 @@ slow,1,success
 ```
 
 场景名为 slow、fast、fling、reverse、stop、update。执行 `python3 tools/measure.py frames.csv requests.csv`。空分母返回 null。示例仅说明格式。统计脚本的 `--self-test` 使用合成输入。每次迭代复制本表，新行附改动清单和测试证据。
+
+## 第 84 次工作流后的修订
+
+GitHub 报告显示 11 项 JVM 用例通过，Lint 检出换行常量错误。后续改用 LineBreaker 常量，显式申请合成器与 GPU 兼容的缓冲区，在工作线程等待完成信号。列表回收导致子节点缺失时，重新核对隐私并整批重采一次。补测服务只报告残余高度的边缘裁剪。禁用云备份与设备迁移，避免旧配置随备份离开设备。四项真机指标仍为未测。

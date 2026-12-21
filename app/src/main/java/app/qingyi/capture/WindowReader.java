@@ -29,6 +29,13 @@ public final class WindowReader {
     }
 
     public Scene read() {
+        // A recycled list can detach a child halfway through a traversal. Discard
+        // the incomplete snapshot, recheck privacy and resample once, without
+        // publishing an intermediate empty frame or selecting a stale node.
+        return capture(true);
+    }
+
+    private Scene capture(boolean retry) {
         if (Privacy.excluded(target) || service.getSystemService(KeyguardManager.class).isKeyguardLocked()
                 || !service.getSystemService(PowerManager.class).isInteractive()) return null;
         service.clearCache();
@@ -39,9 +46,9 @@ public final class WindowReader {
                     && w.getDisplayId() == Display.DEFAULT_DISPLAY) active = w;
         }
         if (active == null || Privacy.protectedPage(active.getTitle())) return null;
-        AccessibilityNodeInfo root = service.getRootInActiveWindow(PREFETCH);
+        AccessibilityNodeInfo root = service.getRootInActiveWindow(0);
         if (root == null || root.getWindowId() != active.getId()
-                || !target.contentEquals(string(root.getPackageName()))) return null;
+                || !target.equals(string(root.getPackageName()))) return null;
         Rect screen = new Rect();
         active.getBoundsInScreen(screen);
         Box window = new Box(0, 0, screen.width(), screen.height());
@@ -73,7 +80,7 @@ public final class WindowReader {
             if (n.getChildCount() > 400 - count - todo.size()) return null;
             for (int i = 0; i < n.getChildCount(); i++) {
                 AccessibilityNodeInfo child = n.getChild(i, PREFETCH);
-                if (child == null) return null;
+                if (child == null) return retry ? capture(false) : null;
                 todo.addLast(new Visit(child, viewport));
             }
             if (n.getChildCount() != 0 || !b.intersects(viewport) || !b.valid()) continue;

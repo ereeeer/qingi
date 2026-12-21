@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
         target.setOnClickListener(v -> choose());
         add(settings,target,8);
         online = new CheckBox(this);
-        online.setText("使用自定义 AI 接口");
+        online.setText(R.string.custom_api);
         online.setTextColor(ink);
         online.setMinHeight(dp(48));
         add(settings,online,14);

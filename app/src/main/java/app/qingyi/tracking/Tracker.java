@@ -19,7 +19,7 @@ public final class Tracker {
             int height = b.height();
             if (top || bottom) {
                 if (r.nativeHeight() > height) height = r.nativeHeight();
-                else if (r.nativeHeight() <= 0 && last != null && last.whole().width() == b.width())
+                else if (last != null && last.whole().width() == b.width())
                     height = Math.max(height, last.whole().height());
             }
             // A fixed scroll view filling the viewport has no observable internal offset.
