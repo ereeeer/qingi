@@ -3,3 +3,14 @@
 local.properties
 *.jks
 .idea/
+*.p12
+*.keystore
+*.pem
+signing/
+signing.properties
+*.log
+*.apk
+*.aab
+*.env
+*.zip
+__pycache__/

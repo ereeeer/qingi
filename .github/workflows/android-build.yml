@@ -1,55 +1,96 @@
-name: Build phone APK
+name: Qingyi Android
 
 on:
   push:
-    branches: [main]
-    tags: ["v*"]
+    branches: [rebuild/qingyi-inplace]
   workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  assemble:
-    name: assembleDebug (arm64)
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+concurrency:
+  group: qingyi-${{ github.ref }}
+  cancel-in-progress: false
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
         with:
-          packages: platforms;android-35 platform-tools build-tools;35.0.0
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Assemble arm64 debug APK
-        run: ./gradlew assembleDebug -PphoneApk --stacktrace
-
-      - name: Collect APK
-        run: |
-          version_name=$(awk -F"'" '/versionName /{print $2; exit}' app/build.gradle)
-          mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/Qingi-${version_name}.apk"
-          if unzip -l "dist/Qingi-${version_name}.apk" | grep -E 'lib/(armeabi-v7a|x86|x86_64)/'; then
-            echo "APK contains a non-arm64 native library"
-            exit 1
-          fi
-          unzip -l "dist/Qingi-${version_name}.apk" | grep -q 'lib/arm64-v8a/'
-          ls -l dist
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+          packages: 'platforms;android-35 platform-tools build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check measurement tooling
+        run: python3 tools/measure.py --self-test
+      - name: Unit tests, lint and unsigned release
+        run: ./gradlew --no-daemon :app:testReleaseUnitTest :app:lintRelease :app:assembleRelease
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: Qingi-phone-apk
-          path: dist/*.apk
+          name: verification-${{ github.run_number }}
+          path: app/build/reports/
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-input-${{ github.run_number }}
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          retention-days: 1
           if-no-files-found: error
-          retention-days: 90
+
+  sign:
+    needs: verify
+    if: github.repository == 'ereeeer/qingi' && github.ref == 'refs/heads/rebuild/qingyi-inplace'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-input-${{ github.run_number }}
+      - name: Sign only with the approved certificate
+        id: signing
+        env:
+          P12: ${{ secrets.QINGYI_P12_BASE64 }}
+          PASS: ${{ secrets.QINGYI_STORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$P12" || -z "$PASS" ]]; then
+            echo "::warning::Signing secrets missing. Only the unsigned input is available. Do not install it."
+            echo "缺少签名 Secrets，未生成可安装包。请按 README 配置。" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          umask 077
+          store="$(mktemp "$RUNNER_TEMP/key.XXXXXX")"
+          trap 'rm -f "$store"' EXIT
+          printf '%s' "$P12" | base64 --decode > "$store"
+          unset P12
+          sdk="$ANDROID_HOME/build-tools/35.0.0"
+          apk="Qingyi-1.0.$GITHUB_RUN_NUMBER.apk"
+          "$sdk/apksigner" sign --ks "$store" --ks-type PKCS12 --ks-key-alias qingyi \
+            --ks-pass env:PASS --key-pass env:PASS --out "$apk" app-release-unsigned.apk
+          unset PASS
+          "$sdk/apksigner" verify --verbose --print-certs "$apk" > certificate.txt
+          fingerprint="$(awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}' certificate.txt)"
+          test "$fingerprint" = "c750cff473f45889f0c4df87618d126fbe844707fc8714f5da7d094dd78363f4"
+          "$sdk/aapt" dump badging "$apk" > metadata.txt
+          grep -F "package: name='app.qingyi' versionCode='$((1000000 + GITHUB_RUN_NUMBER))' versionName='1.0.$GITHUB_RUN_NUMBER'" metadata.txt
+          sha256sum "$apk" > "$apk.sha256"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.signed == 'true'
+        with:
+          name: Qingyi-1.0.${{ github.run_number }}
+          path: |
+            Qingyi-*.apk
+            Qingyi-*.apk.sha256
+          if-no-files-found: error
+          retention-days: 30
