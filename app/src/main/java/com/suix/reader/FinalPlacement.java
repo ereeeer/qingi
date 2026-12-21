@@ -3,6 +3,7 @@ package com.suix.reader;
 /** Last gate before touching the canvas; authority comes only from actual observations. */
 final class FinalPlacement {
     static final int NONE = 0, TOP = 1, BOTTOM = 2;
+    static final int GROSS_ERROR_PX = 256;
     static final int SHOW = 0, FAR = 1, HOLD = 2;
     private static final long MS = 1_000_000L;
     static final long REFERENCE_MS = 36, SETTLE_MS = 56;
@@ -34,6 +35,8 @@ final class FinalPlacement {
         }
 
         void verified(int mode, int x, int y, long sample) {
+            if (mode == NONE || sample < sampledAt
+                    || sample == sampledAt && (mode != edge || x != left || y != point)) return;
             held = false;
             holdSince = recentStableAt = 0;
             stable = 0;
@@ -44,6 +47,16 @@ final class FinalPlacement {
             return ScrollFollow.current(sampledAt, now, REFERENCE_MS)
                     && (Math.abs((long) left - x) > ScrollFollow.LOST_PX
                     || Math.abs((long) point - (edge == TOP ? top : bottom)) > ScrollFollow.LOST_PX);
+        }
+
+        // Called after page reconciliation. Suppress only a gross, current
+        // contradiction for this same paragraph and column. A late witness
+        // must not veto a newer location or an already projected visual frame.
+        boolean contradictsFinal(int x, int top, int bottom, long placementAt, long now) {
+            long placed = placementAt == Long.MAX_VALUE ? 0 : placementAt;
+            return edge != NONE && sampledAt >= placed && ScrollFollow.current(sampledAt, now, REFERENCE_MS)
+                    && Math.abs((long) left - x) <= 12
+                    && Math.abs((long) point - (edge == TOP ? top : bottom)) >= GROSS_ERROR_PX;
         }
 
         // If the layout predates the visual trail, use a newer original
@@ -96,6 +109,17 @@ final class FinalPlacement {
             reason = next;
             return changed;
         }
+    }
+
+    /** Cosmetic transitions cannot replace the current, verified placement. */
+    static int chooseSettle(int currentY, long exactAt, long committedAt, int settleFrom, long started,
+                            int visualFrom, int visualTarget, long capturedAt, long now) {
+        if (exactAt != 0) return 0;
+        long committed = committedAt == Long.MAX_VALUE ? 0 : committedAt;
+        if (visualTarget == currentY && capturedAt >= committed
+                && ScrollFollow.current(capturedAt, now, SETTLE_MS))
+            return correction(visualFrom, currentY, capturedAt, now);
+        return correction(settleFrom, currentY, started, now);
     }
 
     static int correction(int previousY, int targetY, long began, long now) {

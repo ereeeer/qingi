@@ -5,12 +5,12 @@ import java.util.HashMap;
 import java.util.Iterator;
 
 /**
- * One screen-space displacement per scroll container. Only fresh measurements
- * move the targets. A draw can finish a measured step, never extend it.
+ * One screen-space displacement per scroll container. Fresh measurements move
+ * the targets; Gemini ScrollPrediction may coast between samples and correct on anchors.
  */
 final class ScrollMotion {
     private static final long MS = 1_000_000L;
-    static final int MAX_REMAINDER = 8;
+    static final int MAX_REMAINDER = 8, MAX_VISUAL_RESIDUAL_PX = 24;
     private final HashMap<Object, Page> pages = new HashMap<>();
     private long frame, now, framePeriod;
     private int viewportTop;
@@ -19,19 +19,33 @@ final class ScrollMotion {
         viewportTop = top;
     }
     private int recoveredPages, flingPages, relayPages;
-    private int staggeredPages;
+    private int staggeredPages, stationaryRepairs, unverifiedReversals;
+    private float lastPredictedY, lastAnchorY, lastPredDeltaY;
+    private boolean lastHasAnchor;
+    private float lastPredictionResidual;
+    private int lastCoastPx;
+    int unverifiedReversals() { return unverifiedReversals; }
+    int stationaryRepairs() { return stationaryRepairs; }
     int staggeredPages() { return staggeredPages; }
     int relayPages() { return relayPages; }
     int flingPages() { return flingPages; }
     int recoveredPages() { return recoveredPages; }
+    float lastPredictedY() { return lastPredictedY; }
+    float lastAnchorY() { return lastAnchorY; }
+    float lastPredDeltaY() { return lastPredDeltaY; }
+    boolean lastHasAnchor() { return lastHasAnchor; }
+    float lastPredictionResidual() { return lastPredictionResidual; }
+    /** Gemini coast between samples — apply on draw, not inside shown(). */
+    int predictionCoastPx() { return lastCoastPx; }
 
     static final class Row {
         private Page page;
         private long frame, seenAt;
         private int target, shown;
-        private long contentY;
+        private long contentY, boundAt;
         private void bind(int y) {
             contentY = page.axis.contentY(y);
+            boundAt = at;
             target = y;
         }
         private void project() {
@@ -41,16 +55,47 @@ final class ScrollMotion {
         private long at, pendingAt;
         private int measured, pendingError;
         private boolean joining, fresh, verified, stationaryRepair;
-        private long directAt;
+        private long directAt, repairedAt;
         private int directY;
 
         long originY() { return page == null ? Long.MIN_VALUE : page.axis.originY(); }
         long contentY() { return contentY; }
         int shown() { return shown; }
+        /** Measured shown plus this page's Gemini draw offset (absolute closed loop). */
+        int drawY() { return shown + (page == null ? 0 : page.drawCoast); }
+        long positionAt() { return page == null ? at : Math.max(boundAt, page.sampledAt); }
+        boolean useFinalDirect(int y, long directAt, long now) {
+            if (directAt < positionAt() || directAt <= repairedAt
+                    || !ScrollFollow.current(directAt, now, DirectPlacement.LIVE_MS)
+                    || Math.abs((long)y - shown) < FinalPlacement.GROSS_ERROR_PX) return false;
+            if (page != null) {
+                // This is a checked correction for ONE paragraph. Preserve its
+                // document-relative coordinate, not a temporary screen offset.
+                // Subsequent page movement still carries it, but the expiration
+                // of the direct read can no longer restore the old binding.
+                contentY = page.axis.contentY(y);
+                target = shown = y;
+                boundAt = repairedAt = directAt;
+                seenAt = Math.max(seenAt, directAt);
+                consumedAt = Math.max(consumedAt, directAt);
+                pendingAt = 0;
+            }
+            return true;
+        }
+
+        // Optical motion is a short-lived render bridge, not another page vote.
+        // It may fill the gap after a real observation but never undo a newer
+        // page/row position or make a large jump away from the measured target.
+        boolean acceptVisual(int y, long captureAt, long now) {
+            return page != null && captureAt > Math.max(at, page.sampledAt)
+                    && captureAt > originalAt
+                    && ScrollFollow.current(captureAt, now, 24)
+                    && Math.abs((long)y - shown) <= MAX_VISUAL_RESIDUAL_PX;
+        }
 
         // These observations are taken before container reconciliation.
         // Their clock is independent of synthesized placement timestamps.
-        private long originalAt, consumedAt, lastVote;
+        private long originalAt, previousOriginalAt, consumedAt, lastVote;
         private int originalY, originalStep;
         private boolean linked, steady, recovered;
         boolean recovered() { return recovered; }
@@ -67,11 +112,12 @@ final class ScrollMotion {
                     && Math.abs(dy) * MS <= 6 * span + 8 * MS;
             steady = linked && originalStep != 0 && Long.signum(dy) == Integer.signum(originalStep);
             originalStep = linked ? (int)dy : 0;
+            previousOriginalAt = originalAt;
             originalAt = at;
             originalY = y;
         }
 
-        void breakLink() { originalAt = consumedAt = lastVote = 0; originalStep = 0; steady = linked = false; }
+        void breakLink() { originalAt = previousOriginalAt = consumedAt = lastVote = 0; originalStep = 0; steady = linked = false; }
 
         private boolean confirms(int error, boolean disputed) {
             if (!verified || at <= pendingAt || !ScrollFollow.current(pendingAt, at, ScrollMath.SETTLE_MS)
@@ -85,12 +131,14 @@ final class ScrollMotion {
 
     private static final class Page {
         final ScreenCoordinates.Axis axis;
+        final ScrollPrediction prediction = new ScrollPrediction();
         Page(int top) { axis = new ScreenCoordinates.Axis(top); }
         final ArrayList<Row> rows = new ArrayList<>();
         int[] steps = new int[8];
         long sampledAt, observedAt, remainderAt, duration, recoveredAt, flingAt, pairAt, relayAt;
         int pairDirection;
         int remainder, direction, smallStep, trend;
+        int drawCoast;
 
         void resetTiming() {
             direction = remainder = smallStep = trend = 0;
@@ -149,7 +197,10 @@ final class ScrollMotion {
 
     void begin(long nanos, int hz) {
         frame++;
-        recoveredPages = flingPages = relayPages = staggeredPages = 0;
+        recoveredPages = flingPages = relayPages = staggeredPages = stationaryRepairs = unverifiedReversals = 0;
+        lastHasAnchor = false;
+        lastPredictionResidual = 0;
+        lastCoastPx = 0;
         long period = 1_000_000_000L / (hz > 0 ? hz : 60);
         if (nanos < now) clear();
         // A slow draw is not a new gesture. The service explicitly ends
@@ -185,7 +236,7 @@ final class ScrollMotion {
             row.bind(measured);
             row.seenAt = row.at;
             row.pendingAt = 0;
-            row.directAt = 0;
+            row.directAt = row.repairedAt = 0;
         }
         row.fresh = row.at > row.seenAt && row.at > page.sampledAt
                 && ScrollFollow.current(row.at, now, ScrollFollow.MAX_AGE_MS);
@@ -335,7 +386,8 @@ final class ScrollMotion {
             Row row = page.rows.get(i);
             if (row.originalAt <= row.consumedAt) continue;
             row.consumedAt = row.originalAt;
-            if (!row.linked || row.joining || row.originalAt <= page.recoveredAt
+            // An older asynchronous node read cannot move an already newer page.
+            if (!row.linked || row.joining || row.originalAt <= page.sampledAt
                     || !ScrollFollow.current(row.originalAt, now, 32)) continue;
             int gap = row.originalY - row.target;
             if (Math.abs((long)gap) > ScrollFollow.MAX_CONTAINER_STEP_PX) continue;
@@ -377,7 +429,75 @@ final class ScrollMotion {
             row.pendingAt = 0;
             row.shown = row.target;
         }
+        // Gemini: relay/recover/recoverFling used to return before drawCoast update,
+        // leaving a stale coast on screen — refresh prediction coast on this path.
+        boolean verifiedAnchor = false;
+        for (int i = 0; i < page.rows.size(); i++) {
+            Row row = page.rows.get(i);
+            if (row.fresh && row.verified) verifiedAnchor = true;
+        }
+        // Recovery is driven by original-position observations, so it is a real sample.
+        updatePredictionCoast(page, step, verifiedAnchor, true);
         if (step != 0) recoveredPages++;
+    }
+
+    /**
+     * Advance ScrollPrediction and publish page.drawCoast for this frame.
+     * observedSample=false means this draw had no new scroll observation: keep the
+     * lead and do not count it toward the consecutive near-zero stop streak.
+     * observedSample=true with step 0 is a real observation of almost no movement.
+     */
+    private void updatePredictionCoast(Page page, int step, boolean verifiedAnchor, boolean observedSample) {
+        float frameSec = framePeriod / 1_000_000_000f;
+        double nowSec = now / 1_000_000_000d;
+        boolean measuredStep = step != 0;
+        long measuredOrigin = page.axis.originY();
+        if (!page.prediction.primed()) {
+            page.prediction.seedAbsolute(measuredOrigin - (measuredStep ? step : 0));
+        }
+        if (!observedSample) {
+            page.prediction.coastBetweenSamples(nowSec, frameSec);
+        } else {
+            page.prediction.onScrollSample(nowSec, measuredStep ? step : 0f, frameSec);
+        }
+        lastPredDeltaY = page.prediction.lastPredDeltaY();
+        if (verifiedAnchor) {
+            float residual = page.prediction.onAnchorArrived(measuredOrigin);
+            lastHasAnchor = true;
+            lastAnchorY = measuredOrigin;
+            lastPredictionResidual = residual;
+        }
+        lastPredictedY = page.prediction.yRender();
+        page.drawCoast = Math.round(page.prediction.drawOffset(measuredOrigin));
+        lastCoastPx = page.drawCoast;
+    }
+
+    /** Keep a local residual out of page motion. Match independent node reads
+     * taken at the same time; coincident projected rectangles are not evidence. */
+    private boolean repairStationarySource(Page page, Row row) {
+        if (row.joining || !row.linked || row.originalStep != 0
+                || row.originalAt <= Math.max(row.repairedAt, row.at)
+                || row.previousOriginalAt < row.positionAt()
+                || !ScrollFollow.current(row.previousOriginalAt, row.originalAt, 24)
+                || !ScrollFollow.current(row.originalAt, now, 24)) return false;
+        long gap = Math.abs((long) row.originalY - row.target);
+        if (gap < 24 || gap >= FinalPlacement.GROSS_ERROR_PX) return false;
+        int peers = 0;
+        for (int i = 0; i < page.rows.size(); i++) {
+            Row peer = page.rows.get(i);
+            if (peer == row || peer.joining || peer.originalAt < peer.positionAt()
+                    || Math.abs(peer.originalAt - row.originalAt) > 4 * MS
+                    || !ScrollFollow.current(peer.originalAt, now, 24)) continue;
+            if (Math.abs((long) peer.originalY - peer.target) > 8) return false;
+            peers++;
+        }
+        if (peers < 2) return false;
+        row.bind(row.originalY);
+        row.boundAt = row.repairedAt = row.originalAt;
+        row.seenAt = Math.max(row.seenAt, row.originalAt);
+        row.consumedAt = Math.max(row.consumedAt, row.originalAt);
+        row.pendingAt = 0;
+        return true;
     }
 
     private void place(Page page) {
@@ -387,13 +507,24 @@ final class ScrollMotion {
         boolean allNew = true;
         long latest = 0;
         Row lastFresh = null;
+        Row latestNode = null;
+        boolean conflictingNodes = false;
+        long latestProjection = 0;
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
             allNew &= row.joining;
             if (row.fresh || row.joining) latest = Math.max(latest, row.at);
             if (!row.fresh || row.stationaryRepair && rows.size() > 1) continue;
             lastFresh = row;
-            page.steps[count++] = row.measured - row.target;
+            int delta = row.measured - row.target;
+            page.steps[count++] = delta;
+            if (!row.verified) {
+                latestProjection = Math.max(latestProjection, row.at);
+            } else if (ScrollFollow.current(row.at, now, DirectPlacement.LIVE_MS)) {
+                if (latestNode != null && !ScrollFollow.agrees(delta, latestNode.measured - latestNode.target))
+                    conflictingNodes = true;
+                if (latestNode == null || row.at > latestNode.at) latestNode = row;
+            }
         }
         if (allNew) {
             page.sampledAt = page.observedAt = latest;
@@ -401,6 +532,15 @@ final class ScrollMotion {
         }
 
         int step = ScrollFollow.consensusDelta(page.steps, count);
+        // A container update can produce many copies of the same stale
+        // projection. At reversal they must not outvote a newer direct read.
+        // Retain normal conflict handling for reflow, large jumps and ties
+        // between independent nodes. This never changes a row binding.
+        if (latestNode != null && !conflictingNodes && latestProjection > 0
+                && latestNode.at >= latestProjection) {
+            int exactStep = latestNode.measured - latestNode.target;
+            if (ScrollFollow.acceptContainerStep(0, exactStep)) step = exactStep;
+        }
         // A single verified node may travel farther than one container
         // event when the system skipped several display frames.
         if (count == 1 && step == ScrollFollow.NO_PAGE_STEP && lastFresh.verified) {
@@ -412,7 +552,16 @@ final class ScrollMotion {
             // Missing neighbors only follow a plausible continuing fling.
             if (continuing || confirmed && rows.size() == 1) step = jump;
         }
+        // One newly timestamped *projected* row may still carry old
+        // geometry. It must not reverse the whole shared container immediately
+        // after a measured movement. Fresh direct evidence/consensus may still win.
+        boolean heldReverse = rows.size() > 1 && count == 1 && !lastFresh.verified
+                && step != ScrollFollow.NO_PAGE_STEP && Math.abs((long) step) >= 24
+                && page.direction != 0 && Integer.signum(step) != page.direction
+                && ScrollFollow.current(page.sampledAt, now, 32);
+        if (heldReverse) step = ScrollFollow.NO_PAGE_STEP;
         if (relay(page, step) || recoverFling(page, step) || recover(page, step)) return;
+        if (heldReverse) unverifiedReversals++;
         // A batch can arrive after recovery with a newer service timestamp
         // but the old geometry. Do not bounce back on a synthetic reversal.
         if (ScrollFollow.current(page.recoveredAt, now, 32) && step != ScrollFollow.NO_PAGE_STEP
@@ -423,7 +572,11 @@ final class ScrollMotion {
                 if (row.fresh && row.verified && ScrollFollow.agrees(row.measured - row.target, step))
                     direct = true;
             }
-            if (!direct) return;
+            if (!direct) {
+                // Rejected synthetic reversal: not a report of no movement. Keep the lead.
+                updatePredictionCoast(page, 0, false, false);
+                return;
+            }
         }
         boolean disputed = step == ScrollFollow.NO_PAGE_STEP;
         boolean noise = count == 1 && !disputed && page.noise(step);
@@ -439,12 +592,18 @@ final class ScrollMotion {
             page.measure(step, at, now, framePeriod);
         }
 
-        if (count > 0) page.observedAt = Math.max(page.observedAt, latest);
+        if (count > 0 && !heldReverse) page.observedAt = Math.max(page.observedAt, latest);
         page.axis.move(step);
+        boolean verifiedAnchor = false;
         int remaining = page.remaining(now);
         for (int i = 0; i < rows.size(); i++) {
             Row row = rows.get(i);
             row.project();
+            if (step == 0 && remaining == 0 && repairStationarySource(page, row)) {
+                stationaryRepairs++;
+                row.shown = row.target;
+                continue;
+            }
             if (row.fresh) {
                 int error = row.measured - row.target;
                 // Two distinct, identity-checked readings can repair a wrong
@@ -461,8 +620,22 @@ final class ScrollMotion {
                     row.pendingAt = row.verified ? row.at : 0;
                     row.pendingError = error;
                 }
+                if (row.verified) verifiedAnchor = true;
             }
             row.shown = row.target - remaining;
         }
+        // Gemini: absolute origin loop; drawCoast = one-frame lead (+ residual), not accumulated leads.
+        // count==0: no fresh row, so this draw is not a scroll sample.
+        // count>0 and step==0: a real near-zero sample only if the fresh rows reported no movement.
+        // Disputed/noise can force step to 0 even when those rows moved; that is not a stop sample.
+        boolean observedSample = count > 0 && (step != 0 || freshRowsReportedNoMovement(page, count));
+        updatePredictionCoast(page, step, verifiedAnchor, observedSample);
+    }
+
+    private static boolean freshRowsReportedNoMovement(Page page, int count) {
+        for (int i = 0; i < count; i++) {
+            if (page.steps[i] != 0) return false;
+        }
+        return count > 0;
     }
 }

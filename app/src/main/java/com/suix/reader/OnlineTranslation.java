@@ -31,6 +31,11 @@ final class OnlineTranslation {
         return Math.min(25_000, 5_800L + Math.max(0, chunks - 1) * 2_200L);
     }
 
+    /** Gemini: MyMemory 600–800ms (chosen 700), independent of batch size. */
+    static long myMemoryWaitMillis(int chunks) {
+        return MemoryCircuit.MYMEMORY_TIMEOUT_MS;
+    }
+
     static String memory(String from, String to, List<String> pieces) throws IOException, JSONException {
         if (from == null || "und".equals(from)) throw new IOException("Source language unavailable");
         List<String> translated = new ArrayList<>();

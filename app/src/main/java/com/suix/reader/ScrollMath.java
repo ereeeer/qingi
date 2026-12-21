@@ -19,6 +19,18 @@ final class ScrollMath {
         Shift originAt(int screenLeft, int screenTop) {
             return new Shift(screenLeft - left, screenTop - top);
         }
+        Shift probeOrigin(Shift group, int placedLeft, int placedTop, int left, int top) {
+            // latch() intentionally keeps small binding residuals. placeGroup()
+            // adds the step to the *placed* frame, so measure from that same
+            // frame. Reusing the binding here turns a static residual into a
+            // new scroll on every fast probe between batch reads.
+            Shift absolute = originAt(left, top);
+            Shift before = originAt(placedLeft, placedTop);
+            if (!sameObservedShift(before, group)
+                    || Math.abs(absolute.y - group.y) > ScrollFollow.LOST_PX) return null;
+            Shift next = new Shift(group.x + (left - placedLeft), group.y + (top - placedTop));
+            return Math.abs(next.y - group.y) <= ScrollFollow.LOST_PX ? next : null;
+        }
         int screenLeft(Shift origin) { return left + Math.round(origin.x); }
         int screenTop(Shift origin) { return top + Math.round(origin.y); }
     }

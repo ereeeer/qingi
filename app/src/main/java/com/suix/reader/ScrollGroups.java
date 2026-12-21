@@ -10,13 +10,31 @@ final class ScrollGroups {
     private long touchStarted, touchEnded, eventAt, reportedAt;
     private int diagnosticHz;
     private DiagnosticsRecorder.Phase phase = DiagnosticsRecorder.Phase.IDLE;
+    private float predictedX, predictedY, anchorX, anchorY;
+    private float predictionResidual;
+    private boolean hasAnchor;
 
     void clear() {
         touchStarted = touchEnded = eventAt = reportedAt = 0;
+        predictedX = predictedY = anchorX = anchorY = 0;
+        hasAnchor = false;
         reportIdle(0);
     }
 
     void diagnosticsSettings(int refreshHz) { diagnosticHz = refreshHz; }
+
+    /** Gemini: feed prediction/anchor so DIAG.scroll records predictionErrorSamples. */
+    void predictionSnapshot(float predictedY, boolean hasAnchor, float anchorY) {
+        predictionSnapshot(predictedY, hasAnchor, anchorY, 0f);
+    }
+
+    /** @param residual pre-blend yAnchor - yPred (Gemini predictionError). */
+    void predictionSnapshot(float predictedY, boolean hasAnchor, float anchorY, float residual) {
+        this.predictedY = predictedY;
+        this.hasAnchor = hasAnchor;
+        this.anchorY = anchorY;
+        this.predictionResidual = residual;
+    }
 
     void touchInteraction(boolean started, long now) {
         if (started) touchStarted = now;
@@ -42,6 +60,10 @@ final class ScrollGroups {
     }
 
     private void report() {
-        DiagnosticsRecorder.INSTANCE.scroll(phase, diagnosticHz, 0, 0, 0, false, 0, 0, 0, true);
+        // Log pre-blend prediction when residual is known so avgPredictionErrorPx = |yAnchor-yPred|.
+        float predY = hasAnchor ? anchorY - predictionResidual : predictedY;
+        int compensationMs = Math.round(Math.abs(hasAnchor ? predictionResidual : 0f));
+        DiagnosticsRecorder.INSTANCE.scroll(phase, diagnosticHz, compensationMs,
+                predictedX, predY, hasAnchor, anchorX, anchorY, 0, true);
     }
 }

@@ -112,6 +112,9 @@ public final class ReadingService extends AccessibilityService
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable tick = this::scan;
     private final TranslationEngine translator = TranslationEngine.INSTANCE;
+    // English recognition must not queue behind or block visual scroll tracking.
+    private PaddleReader paddle;
+    private final ExecutorService englishReader = Executors.newSingleThreadExecutor();
     private final ExecutorService images = Executors.newSingleThreadExecutor(work -> new Thread(() -> {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
         work.run();
@@ -135,6 +138,7 @@ public final class ReadingService extends AccessibilityService
     private boolean readingTree;
     private volatile int windowEpoch;
     private final android.util.LruCache<GlyphKey, GlyphShape> glyphShapes = new android.util.LruCache<>(180);
+    private final FragmentCache fragmentCache = new FragmentCache();
     private boolean renderQueued;
     private final Runnable renderCached = this::renderAfterQueue;
     private List<Rect> protectedAreas = Collections.emptyList();
@@ -169,7 +173,7 @@ public final class ReadingService extends AccessibilityService
     private Rect viewport = new Rect();
     private String currentPackage = "";
     private int windowId = -1;
-    private int scene;
+    private volatile int scene;
     private int secureWindow = -1;
     private int verifiedWindow = -1;
     private boolean sensitiveContent;
@@ -191,7 +195,32 @@ public final class ReadingService extends AccessibilityService
     private boolean visualDirty;
     private boolean capturing;
     private boolean scheduled;
-    private boolean destroyed;
+    private volatile boolean destroyed;
+
+    private boolean screenReceiverRegistered;
+    private final android.content.BroadcastReceiver screenReceiver = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(Context context, android.content.Intent intent) {
+            if (destroyed || intent == null) return;
+            String action = intent.getAction();
+            if (android.content.Intent.ACTION_SCREEN_OFF.equals(action)) {
+                handler.removeCallbacks(tick);
+                scheduled = false;
+                handler.removeCallbacks(reportTick);
+                syncControl(false);
+                if (windowId >= 0) clearScene();
+                detachOverlay();
+            } else if (android.content.Intent.ACTION_SCREEN_ON.equals(action)
+                    || android.content.Intent.ACTION_USER_PRESENT.equals(action)) {
+                boolean awake = unlocked();
+                syncControl(awake);
+                if (awake && isActive()) {
+                    handler.removeCallbacks(reportTick);
+                    handler.postDelayed(reportTick, 5000);
+                    schedule(0, true);
+                }
+            }
+        }
+    };
 
     private final Runnable reportTick = new Runnable() {
         @Override public void run() {
@@ -199,6 +228,14 @@ public final class ReadingService extends AccessibilityService
             handler.postDelayed(this, 5000);
         }
     };
+
+    private final BergamotPacks.Listener packListener=this::onPackChange;
+    private void onPackChange(boolean progressOnly){
+        if(progressOnly || destroyed || !isActive() || SettingsStore.online(this)
+                || !SettingsStore.prefs(this).getBoolean(SettingsStore.BERGAMOT,false)) return;
+        if(BergamotPacks.get(this).complete(SettingsStore.source(this),SettingsStore.target(this)))
+            schedule(0,true);
+    }
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
@@ -212,10 +249,23 @@ public final class ReadingService extends AccessibilityService
         syncControl();
         settings.registerOnSharedPreferenceChangeListener(this);
         translator.addListener(this);
+        BergamotPacks.get(this).listen(packListener);
         getSharedPreferences("report-state", MODE_PRIVATE).edit().putLong("connected", System.currentTimeMillis()).apply();
         recordWindow(DiagnosticsRecorder.Window.SERVICE_CONNECTED);
+        if (!screenReceiverRegistered) {
+            android.content.IntentFilter filter = new android.content.IntentFilter();
+            filter.addAction(android.content.Intent.ACTION_SCREEN_OFF);
+            filter.addAction(android.content.Intent.ACTION_SCREEN_ON);
+            filter.addAction(android.content.Intent.ACTION_USER_PRESENT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(screenReceiver, filter);
+            }
+            screenReceiverRegistered = true;
+        }
         handler.removeCallbacks(reportTick);
-        handler.postDelayed(reportTick, 5000);
+        if (isActive() && unlocked()) handler.postDelayed(reportTick, 5000);
         schedule(0, true);
     }
 
@@ -327,6 +377,12 @@ public final class ReadingService extends AccessibilityService
     }
 
     @Override public void onSharedPreferenceChanged(SharedPreferences prefs, String key) {
+        if (SettingsStore.PADDLE.equals(key) || SettingsStore.ACTIVE.equals(key)) {
+            if (!isActive() || !prefs.getBoolean(SettingsStore.PADDLE,false)) englishReader.execute(this::releasePaddle);
+        }
+        if (SettingsStore.ACTIVE.equals(key) && !isActive() || SettingsStore.BERGAMOT.equals(key)) {
+            translator.closeBergamot();
+        }
         if (SettingsStore.ACTIVE.equals(key)) {
             ReadingReports.checkpoint(this, true);
             if (!isActive()) stopService(new android.content.Intent(this, ScreenShareService.class));
@@ -338,7 +394,7 @@ public final class ReadingService extends AccessibilityService
             recordWindow(DiagnosticsRecorder.Window.FONT_SCALE_CHANGED);
         } else if (SettingsStore.ONLINE.equals(key)) {
             recordWindow(DiagnosticsRecorder.Window.MODE_CHANGED);
-        } else if (SettingsStore.OCR.equals(key)) {
+        } else if (SettingsStore.OCR.equals(key) || SettingsStore.ENGLISH_OCR.equals(key)) {
             recordWindow(DiagnosticsRecorder.Window.OCR_CHANGED);
         } else if (SettingsStore.COMPARE.equals(key)) {
             recordWindow(DiagnosticsRecorder.Window.COMPARE_CHANGED);
@@ -385,16 +441,24 @@ public final class ReadingService extends AccessibilityService
             ScreenShareService.motionDetected = null;
             ScreenShareService.flowListener = null;
             if (ScreenShareService.referenceRequested == shareReferenceDemand) ScreenShareService.referenceRequested = null;
-            ScreenShareService.reference = null;
+            ScreenShareService.clearReference();
             stopService(new android.content.Intent(this, ScreenShareService.class));
         }
         handler.removeCallbacksAndMessages(null);
+        if (screenReceiverRegistered) {
+            try { unregisterReceiver(screenReceiver); } catch (IllegalArgumentException ignored) {}
+            screenReceiverRegistered = false;
+        }
         if (settings != null) settings.unregisterOnSharedPreferenceChangeListener(this);
+        BergamotPacks.get(this).unlisten(packListener);
         translator.removeListener(this);
         translator.stopOnline();
         if (control != null) control.hide();
         if (groups != null) groups.clear();
         detachOverlay();
+        translator.closeBergamot();
+        englishReader.execute(this::releasePaddle);
+        englishReader.shutdown();
         images.shutdown();
         shareReferenceReader.shutdown();
         treeReader.shutdownNow();
@@ -463,13 +527,13 @@ public final class ReadingService extends AccessibilityService
         syncControl(unlocked);
         if (!isActive()) {
             groups.reportIdle(SystemClock.uptimeMillis());
-            if (SettingsStore.ball(this)) schedule(1000, false);
+            handler.removeCallbacks(reportTick);
             return;
         }
         if (!unlocked) {
             if (windowId >= 0) clearScene();
             detachOverlay();
-            schedule(700, false);
+            handler.removeCallbacks(reportTick);
             return;
         }
 
@@ -605,8 +669,7 @@ public final class ReadingService extends AccessibilityService
                         foregroundUs, scanDuration, 0);
                 if (Build.VERSION.SDK_INT >= 34 && !capturing && !moving
                         && appliedAt - lastCapture >= 360
-                        && (appliedAt - lastCapture >= 2000
-                            || visualDirty && (!visible.isEmpty() || SettingsStore.ocr(this))
+                        && (visualDirty && (!visible.isEmpty() || SettingsStore.ocr(this))
                             || SettingsStore.ocr(this) && (!imageText.isEmpty() && appliedAt - lastCapture >= 650
                                 || visible.size() < 4 && appliedAt - lastCapture >= 1400))) {
                     capture(windowId, source, target);
@@ -903,8 +966,17 @@ public final class ReadingService extends AccessibilityService
 
     private void placeGroup(int group, ScrollMath.Shift offset, long sampledAt) {
         if (sampledAt < groupSampleTimes.getOrDefault(group, 0L)) return;
-        motionLeads.computeIfAbsent(group, unused -> new ScrollFollow.Lead()).observe(offset.y(), sampledAt);
+        ScrollFollow.Lead lead = motionLeads.computeIfAbsent(group, unused -> new ScrollFollow.Lead());
+        if (diagnosticDisplayHz > 0) lead.setFrameIntervalSec(1f / diagnosticDisplayHz);
+        lead.observe(offset.y(), sampledAt);
         ScrollMath.Shift priorOrigin = origin(group);
+        // Gemini closed loop: correct prediction to the new anchor when origin moved
+        if (!offset.equals(priorOrigin)) {
+            float residual = lead.correctToAnchor(offset.y());
+            groups.predictionSnapshot(lead.predictedY(), true, offset.y(), residual);
+        } else {
+            groups.predictionSnapshot(lead.predictedY(), false, 0, 0f);
+        }
         if (offset.equals(priorOrigin)) return;
         int deltaY = Math.round(offset.y() - priorOrigin.y());
         if (Math.abs(deltaY) >= 2 && readingDirection != -Integer.signum(deltaY)) {
@@ -925,6 +997,8 @@ public final class ReadingService extends AccessibilityService
                 // Shift from where the translation already sits. Replaying the
                 // binding's absolute screen position jumps ahead of the text and
                 // the next node reading teleports it back.
+                // Prediction coast is applied on draw frames between samples (ScrollMotion /
+                // Lead.offset), not stacked again onto this fresh measured step.
                 if (!ScrollFollow.acceptContainerStep(dx, dy)) {
                     next.add(region);
                     continue;
@@ -1047,21 +1121,29 @@ public final class ReadingService extends AccessibilityService
                 if (isActive() && epoch == windowEpoch && revision == contentRevision
                         && ScrollFollow.current(startedAt, SystemClock.elapsedRealtimeNanos(), ScrollFollow.MAX_AGE_MS)
                         && startedAt >= groupSampleTimes.getOrDefault(key.group, 0L)) {
-                    if (overlay != null && reading != null) overlay.observeOriginal(selected, bounds, clip,
-                            reading.startedAt, reading.readAt);
                     LiveAnchor current = anchors.get(key);
+                    // A batch may replace or relocate the witness during the IPC.
+                    // Never feed its old observation into the new row's motion history.
+                    boolean liveWitness = reading != null && current == anchor && current != null
+                            && current.placement.accepts(startedAt) && visible.contains(selected);
+                    if (overlay != null && liveWitness) overlay.observeOriginal(selected, bounds, clip,
+                            reading.startedAt, reading.readAt);
                     NativeOrigin base = nativeOrigins.get(key.group);
                     ScrollMath.Shift absolute = null;
                     if (position != null && base != null) {
                         base.last = position;
                         absolute = base.at(position);
-                    } else if (bounds != null && current != null && current.placement.accepts(startedAt)
+                    } else if (bounds != null && liveWitness
                             && current.sharedMotion && !current.independent && current.paragraph != null
                             && clip.contains(bounds) && bounds.top > clip.top && bounds.bottom < clip.bottom) {
-                        ScrollMath.Shift candidate = current.observedOrigin(bounds);
+                        ScrollMath.Shift group = origin(key.group);
+                        ScrollMath.Shift candidate = current.paragraph.probeOrigin(group,
+                                selected.bounds.left, selected.bounds.top, bounds.left, bounds.top);
+                        DIAG.originProbe(key.group, current.paragraph.screenTop(group),
+                                selected.bounds.top, bounds.top, candidate != null);
                         // A single web node must not jump the whole page. Let a normal batch
                         // validate the large movement and update individual blocks if necessary.
-                        if (Math.abs(candidate.y() - origin(key.group).y()) <= ScrollFollow.LOST_PX) absolute = candidate;
+                        if (candidate != null) absolute = candidate;
                         else if (skip == null && !current.guard.hidden() && !current.staleHidden
                                 && !visualBlocks(current, bounds.top)) {
                             secondProbeAfter = key;
@@ -1095,6 +1177,22 @@ public final class ReadingService extends AccessibilityService
         node.getBoundsInParent(local);
         if (local.isEmpty() || local.width() != box.width() || local.height() != box.height()) return null;
         return new ScrollMath.Shift(box.left - local.left, box.top - local.top);
+    }
+
+    private void offerEarlyAnchor(RegionKey key, TextRegion row, AnchorReading read) {
+        LiveAnchor anchor = anchors.get(key);
+        if (anchor == null || row.fromImage || read.bounds == null || anchor.pending || anchor.staleHidden
+                || anchor.guard.hidden() || read.startedAt < clipSampleTimes.getOrDefault(row.group, 0L)
+                || visualBlocks(anchor, read.bounds.top)) return;
+        overlay.trackOriginal(row, read.bounds, read.clip, read.startedAt, read.readAt);
+        long now = SystemClock.elapsedRealtimeNanos();
+        long geometryAt = Math.max(anchor.placement.timestamp(), groupSampleTimes.getOrDefault(row.group, 0L));
+        DirectPlacement.Source source = directSource(row, read, read.clip, now);
+        long uptime = SystemClock.uptimeMillis();
+        boolean moving = ScrollMath.moving(lastMotion, uptime) || ScrollMath.moving(visualMotionAt, uptime);
+        if (source != null && source.correction(row.bounds.left, row.bounds.top, row.bounds.right,
+                row.bounds.bottom, geometryAt, now, moving) != DirectPlacement.NO_SHIFT)
+            overlay.noteEarlyDirect(row, source, now);
     }
 
     private final AnchorUrgency<RegionKey> recoveryAnchors = new AnchorUrgency<>();
@@ -1208,43 +1306,15 @@ public final class ReadingService extends AccessibilityService
                 }
                 AnchorReading reading = refreshAnchor(request, clip);
                 observed.put(request.key, reading);
-                // Do not wait for the next IPC when a refreshed row already
-                // has a usable trajectory. Diagnostics stay in the full batch.
-                if (moving && observed.size() < batch.size() && reading.bounds != null) {
+                // Hand a fresh, checked row to the renderer as soon as it
+                // returns. The full batch still owns layout, clipping and metrics.
+                if (moving && observed.size() <= 2 && observed.size() < batch.size() && reading.bounds != null) {
                     handler.post(() -> {
                         if (epoch != windowEpoch || revision != contentRevision || overlay == null
                                 || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;
-                        LiveAnchor leader = anchors.get(request.key);
-                        if (leader == null || leader.pending || leader.staleHidden || leader.guard.hidden()
-                                || visualBlocks(leader, reading.bounds.top)
-                                || reading.startedAt < clipSampleTimes.getOrDefault(request.key.group, 0L)) return;
                         for (TextRegion row : visible) if (request.key.equals(RegionKey.of(row))) {
-                            overlay.trackOriginal(row, reading.bounds, reading.clip, reading.startedAt, reading.readAt);
+                            offerEarlyAnchor(request.key, row, reading);
                             break;
-                        }
-                    });
-                }
-                // A slow third IPC must not delay two already checked rows.
-                // Only offer the direct readings to the renderer. The complete
-                // batch still owns anchor state, clipping and diagnostics.
-                if (moving && observed.size() == 2 && batch.size() > 2) {
-                    Map<RegionKey, AnchorReading> first = new LinkedHashMap<>(observed);
-                    handler.post(() -> {
-                        if (epoch != windowEpoch || revision != contentRevision || overlay == null
-                                || !isActive() || !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis())) return;
-                        long now = SystemClock.elapsedRealtimeNanos();
-                        for (TextRegion row : visible) {
-                            RegionKey key = RegionKey.of(row);
-                            AnchorReading read = first.get(key);
-                            if (read == null || read.bounds == null || row.fromImage) continue;
-                            LiveAnchor anchor = anchors.get(key);
-                            if (anchor == null || anchor.pending || anchor.guard.hidden() || anchor.staleHidden
-                                    || read.startedAt < anchor.placement.timestamp()
-                                    || read.startedAt < groupSampleTimes.getOrDefault(row.group, 0L)
-                                    || read.startedAt < clipSampleTimes.getOrDefault(row.group, 0L)
-                                    || visualBlocks(anchor, read.bounds.top)) continue;
-                            DirectPlacement.Source source = directSource(row, read, read.clip, now);
-                            if (source != null) overlay.noteDirect(row, source);
                         }
                     });
                 }
@@ -1451,7 +1521,12 @@ public final class ReadingService extends AccessibilityService
         if (inMotion && visualMismatch) captureVisualDuringMotion();
         if (!ScrollFollow.current(batchStarted, nowNanos, ScrollFollow.MAX_AGE_MS)) {
             DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.STALE_GEOMETRY_DISCARDED, measured.size());
-            return;
+            // Gemini: 几何过期时走轻量重定位（容器偏移已由 placeGroup/motion 携带），
+            // 仅在完全超出 display hold 时丢弃本批。
+            if (!ScrollFollow.current(batchStarted, nowNanos, ScrollFollow.DISPLAY_HOLD_MS)) {
+                return;
+            }
+            // Within hold: continue with measured rows for light relocation.
         }
         // Reconcile an asynchronous group event with a fresh identity-checked row.
         // A slightly newer group timestamp alone must not discard a strongly conflicting row.
@@ -1470,7 +1545,7 @@ public final class ReadingService extends AccessibilityService
             DirectPlacement.Source exact = row == null ? null
                     : directSource(row, reading, reading.clip == null ? row.clip : reading.clip, nowNanos);
             return exact == null || exact.correction(row.bounds.left, row.bounds.top, row.bounds.right,
-                    row.bounds.bottom, newest, nowNanos) == DirectPlacement.NO_SHIFT;
+                    row.bounds.bottom, newest, nowNanos, inMotion) == DirectPlacement.NO_SHIFT;
         });
         Map<RegionKey, TextRegion> positioned = new HashMap<>();
         Map<Integer, List<ScrollMath.Shift>> votes = new HashMap<>();
@@ -1582,15 +1657,24 @@ public final class ReadingService extends AccessibilityService
                 anchor.pending = false;
                 if (updated == null) {
                     if (visualProtects(anchor)) { next.add(region); continue; }
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (anchor.unusableSince == 0) anchor.unusableSince = nowMs;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ORIGINAL_NOT_VISIBLE, 1);
+                    // Gemini: 几十毫秒宽容期（40ms），短暂不可见不立刻清空待应用译文
+                    if (ApplyFailure.keepPending(ApplyFailure.Reason.ORIGINAL_NOT_VISIBLE,
+                            anchor.unusableSince, nowMs)) {
+                        next.add(region);
+                        continue;
+                    }
                     anchor.node = null;
                     anchor.direct = null;
                     if (overlay != null) overlay.dropDirect(region);
                     anchor.placement.observed(reading.startedAt);
-                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ORIGINAL_NOT_VISIBLE, 1);
                     changed = true;
                     needsFullUpdate = true;
                     continue;
                 }
+                anchor.unusableSince = 0;
                 anchor.node = reading.node;
                 if (updated.clip != null && reading.bounds.top > updated.clip.top + 1
                         && reading.bounds.bottom < updated.clip.bottom - 1) {
@@ -1780,9 +1864,7 @@ public final class ReadingService extends AccessibilityService
                     ? new Foreground(active.getId(), previousOwner, bounds, null, blocking) : null;
         }
         String pkg = root.getPackageName().toString();
-        if (pkg.equals(getPackageName()) || pkg.equals("android") || pkg.contains("systemui")
-                || pkg.equals("com.android.settings") || pkg.contains("permissioncontroller")
-                || pkg.contains("packageinstaller")) return null;
+        if (PrivacyGuard.isBlockedPackage(pkg, getPackageName())) return null;
         return new Foreground(active.getId(), pkg, bounds, root, blocking);
     }
 
@@ -1843,13 +1925,16 @@ public final class ReadingService extends AccessibilityService
             Rect box = new Rect();
             node.getBoundsInScreen(box);
             long boxReadAt = entry.acquiredAt;
+            String nodeClass = String.valueOf(node.getClassName());
+            String viewId = node.getViewIdResourceName();
             boolean privateNode = node.isPassword()
                     || Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive();
-            if (privateNode && node == root) {
+            if (PrivacyGuard.triggersSensitivePage(node.isPassword(),
+                    Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive(), nodeVisible)) {
                 sensitive = true;
                 break;
             }
-            if (privateNode || interactive(node, box, screen)) {
+            if (privateNode || interactive(node, box, screen, nodeClass, viewId)) {
                 interactiveCount++;
                 Rect limit = entry.container == null ? screen : entry.container.area();
                 if (Rect.intersects(box, limit)) {
@@ -1864,10 +1949,12 @@ public final class ReadingService extends AccessibilityService
                 }
                 continue;
             }
-            boolean web = entry.web || webClass(node.getClassName());
+            boolean webClass = webClass(nodeClass);
+            boolean web = entry.web || webClass;
             hasWeb |= web;
             ScrollGroups.Container container = entry.container;
-            if (node.isScrollable() || web && !entry.web) {
+            boolean scrollable = node.isScrollable();
+            if (scrollable || web && !entry.web) {
                 Rect area = new Rect(box);
                 if (area.intersect(container == null ? screen : container.area())) {
                     container = new ScrollGroups.Container(node.hashCode(), area, node, container, nativeOrigin(node, box));
@@ -1883,7 +1970,14 @@ public final class ReadingService extends AccessibilityService
             CharSequence raw = node.getText();
             String text = raw == null ? "" : raw.toString().trim();
             int childCount = node.getChildCount();
-            boolean wrapper = childCount > 0 && (node == root || node.isScrollable() || webClass(node.getClassName()));
+            boolean wrapper = childCount > 0 && (node == root || scrollable || webClass);
+            CardPlacement.Box card = web || scrollable ? null : entry.card;
+            if (draw && childCount > 0 && !web && !wrapper
+                    && CardPlacement.declared(nodeClass, viewId)
+                    && CardPlacement.qualifies(nodeClass, viewId, TextRegion.cardBox(box),
+                            TextRegion.cardBox(groupClip), childCount, false, false)) {
+                card = TextRegion.cardBox(box);
+            }
             TextRegion.Eligibility eligibility = TextRegion.eligibility(text, source, target);
             if (eligibility == TextRegion.Eligibility.SHORT || eligibility == TextRegion.Eligibility.TARGET_SCRIPT) skipped++;
             boolean translatable = eligibility == TextRegion.Eligibility.TRANSLATE;
@@ -1898,7 +1992,7 @@ public final class ReadingService extends AccessibilityService
                 if (SystemClock.elapsedRealtimeNanos() > motionDeadline) break;
                 AccessibilityNodeInfo child = node.getChild(index);
                 if (child != null) pending.add(new NodeEntry(child, container, web,
-                        SystemClock.elapsedRealtimeNanos(), hiddenDepth, childHint, entry.path + (char) (index + 1)));
+                        SystemClock.elapsedRealtimeNanos(), hiddenDepth, childHint, entry.path + (char) (index + 1), card));
             }
             if (draw && !wrapper && text.length() >= 2 && !box.isEmpty()) {
                 int group = container == null ? 0 : container.id();
@@ -1938,8 +2032,15 @@ public final class ReadingService extends AccessibilityService
             float lineHeight = estimateLineHeight(box, text);
             int alignment = ReadingOverlay.LEFT;
             int nodeId = node.hashCode();
-            GlyphKey glyphKey = new GlyphKey(root.hashCode(), nodeId, text, box.width(), box.height());
+            String sourceNorm = fragmentCache.normalize(raw == null ? "" : raw.toString());
+            GlyphKey glyphKey = new GlyphKey(root.hashCode(), nodeId, sourceNorm, box.width(), box.height());
             GlyphShape shape = glyphShapes.get(glyphKey);
+            if (shape == null) {
+                // Gemini: reuse normalized glyph measurement across equivalent frames
+                String glyphMemo = sourceNorm + "|" + box.width() + "|" + box.height() + "|" + groupClip.width();
+                shape = fragmentCache.memoPeek(glyphMemo);
+                if (shape != null) glyphShapes.put(glyphKey, shape);
+            }
             if (shape == null && refineBounds && !ScrollMath.moving(lastMotion, SystemClock.uptimeMillis()) && refinements < 12 && raw.length() <= 380
                     && node.getAvailableExtraData().contains(AccessibilityNodeInfo.EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY)) {
                 refinements++;
@@ -1954,10 +2055,20 @@ public final class ReadingService extends AccessibilityService
                     } else if (leftGap > lineHeight && rightGap < lineHeight * 0.5f) {
                         alignment = ReadingOverlay.RIGHT;
                     }
-                    shape = new GlyphShape(alignment, Math.max(0, box.left - glyphs.left),
-                            Math.max(0, box.top - glyphs.top), Math.max(0, glyphs.right - box.right),
-                            Math.max(0, glyphs.bottom - box.bottom), measurement.lines);
+                    final int resolvedAlignment = alignment;
+                    final int leftPad = Math.max(0, box.left - glyphs.left);
+                    final int topPad = Math.max(0, box.top - glyphs.top);
+                    final int rightPad = Math.max(0, glyphs.right - box.right);
+                    final int bottomPad = Math.max(0, glyphs.bottom - box.bottom);
+                    final int lineCount = measurement.lines == null ? 1 : measurement.lines.count();
+                    final float glyphW = glyphs.width();
+                    final float glyphH = glyphs.height();
+                    shape = new GlyphShape(resolvedAlignment, leftPad, topPad, rightPad, bottomPad, measurement.lines);
                     glyphShapes.put(glyphKey, shape);
+                    fragmentCache.memoStore(sourceNorm + "|" + box.width() + "|" + box.height() + "|" + groupClip.width(), shape);
+                    fragmentCache.glyph(sourceNorm + "|gm|" + box.width() + "|" + box.height(),
+                            () -> new FragmentCache.GlyphMeasure(glyphW, glyphH, lineCount, 0, lineCount,
+                                    resolvedAlignment, leftPad, topPad, rightPad, bottomPad));
                 }
             }
             if (shape != null) alignment = shape.alignment;
@@ -1978,7 +2089,7 @@ public final class ReadingService extends AccessibilityService
             Rect mask = shape == null ? new Rect(box.left - edge, box.top - edge, box.right + edge, box.bottom + edge)
                     : new Rect(box.left - shape.left, box.top - shape.top,
                         box.right + shape.right, box.bottom + shape.bottom);
-            region = region.withCover(mask);
+            region = region.withCover(mask).withCard(card);
             if (shape != null) region = region.withLines(shape.lines);
             TextRegion style = styles.get(styleKey(region));
             if (style != null) region = region.withColors(style.background, style.backgroundEnd,
@@ -2020,11 +2131,11 @@ public final class ReadingService extends AccessibilityService
                 skipped, new ArrayList<>(upcoming));
     }
 
-    private boolean interactive(AccessibilityNodeInfo node, Rect box, Rect screen) {
+    private boolean interactive(AccessibilityNodeInfo node, Rect box, Rect screen, String nodeClass, String viewId) {
         if (node.isEditable() || node.isCheckable()
                 || (node.getActions() & AccessibilityNodeInfo.ACTION_SET_TEXT) != 0) return true;
-        String role = String.valueOf(node.getClassName()).toLowerCase(java.util.Locale.ROOT);
-        String id = String.valueOf(node.getViewIdResourceName()).toLowerCase(java.util.Locale.ROOT);
+        String role = nodeClass.toLowerCase(java.util.Locale.ROOT);
+        String id = viewId == null ? "" : viewId.toLowerCase(java.util.Locale.ROOT);
         boolean toolbar = role.endsWith("toolbar") || id.endsWith("/top_app_bar") || id.endsWith("/action_bar")
                 || id.endsWith("/toolbar") || id.endsWith("/top_bar");
         if (toolbar && !box.isEmpty() && box.height() < screen.height() / 3) return true;
@@ -2347,12 +2458,13 @@ public final class ReadingService extends AccessibilityService
         try {
             takeScreenshotOfWindow(id, shareReferenceReader, new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult result) {
+                    long capturedAt = screenshotCaptureTime(result);
                     ScreenShareService.Reference readyReference = null;
                     try (HardwareBuffer buffer = result.getHardwareBuffer()) {
                         Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                         if (hardware != null) try {
                             Bitmap bitmap = hardware.copy(Bitmap.Config.ARGB_8888, false);
-                            if (bitmap != null) try { readyReference = sourceReference(bitmap, frame, roi, epoch, id); }
+                            if (bitmap != null) try { readyReference = sourceReference(bitmap, frame, roi, epoch, id, capturedAt); }
                             finally { bitmap.recycle(); }
                         } finally { hardware.recycle(); }
                     } catch (RuntimeException unavailable) {
@@ -2366,8 +2478,7 @@ public final class ReadingService extends AccessibilityService
                                 || !ShareBootstrap.sameTarget(generation, ScreenShareService.shareGeneration,
                                         epoch, windowEpoch, id, windowId)
                                 || verifiedWindow != id || secureWindow == id || !frame.equals(viewport)) return;
-                        if (delivered != null) {
-                            ScreenShareService.publishReference(delivered);
+                        if (delivered != null && ScreenShareService.publishReference(delivered)) {
                             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_REFERENCE_READY, 1);
                             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_BOOTSTRAP_READY, 1);
                         } else if (SystemClock.uptimeMillis() < shareBootstrapUntil) queueShareReference();
@@ -2422,6 +2533,7 @@ public final class ReadingService extends AccessibilityService
         try {
             takeScreenshotOfWindow(id, images, new TakeScreenshotCallback() {
                 @Override public void onSuccess(ScreenshotResult screenshot) {
+                    long capturedAt = screenshotCaptureTime(screenshot);
                     Bitmap readable = null;
                     try (HardwareBuffer buffer = screenshot.getHardwareBuffer()) {
                         Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, screenshot.getColorSpace());
@@ -2472,7 +2584,7 @@ public final class ReadingService extends AccessibilityService
                             recordSnapshot(snapshotStarted, DiagnosticsRecorder.microsSince(snapshotStarted), -1, false);
                             return;
                         }
-                        readImage(bitmap, version, id, frame, from, to, refreshOcr, snapshotStarted, capturedMotion, visualRows);
+                        readImage(bitmap, version, id, frame, from, to, refreshOcr, snapshotStarted, capturedMotion, visualRows, capturedAt);
                     });
                 }
 
@@ -2510,7 +2622,8 @@ public final class ReadingService extends AccessibilityService
     }
 
     private void readImage(Bitmap bitmap, int version, int id, Rect frame, String from, String to,
-                           boolean refreshOcr, long snapshotStarted, int capturedMotion, List<VisualInput> visualRows) {
+                           boolean refreshOcr, long snapshotStarted, int capturedMotion, List<VisualInput> visualRows,
+                           long capturedAt) {
         if (bitmap == null || destroyed || version != scene || !isActive()) {
             recordSnapshot(snapshotStarted, -1, -1, destroyed || version != scene || !isActive());
             if (bitmap != null) bitmap.recycle();
@@ -2528,17 +2641,30 @@ public final class ReadingService extends AccessibilityService
         List<TextRegion> imageSnapshot = imageText;
         Map<String, Long> fingerprints = new HashMap<>(imageFingerprints);
         images.execute(() -> {
+            // Gemini: drop stale screenshot/OCR/scan work as soon as the validity window expires
+            if (ocrStale(version, capturedMotion)) {
+                recordSnapshot(snapshotStarted, -1, -1, true);
+                bitmap.recycle();
+                handler.post(() -> capturing = false);
+                return;
+            }
             Map<String, TextRegion> samples = new HashMap<>();
             List<TextRegion> checked = new ArrayList<>();
             android.os.Trace.beginSection("Qingi/SNAPSHOT_PREPARE");
             try {
-                ScreenShareService.Reference shareRef = sourceReference(bitmap, frame, flowRect, flowEpoch, id);
+                if (ocrStale(version, capturedMotion)) {
+                    recordSnapshot(snapshotStarted, -1, -1, true);
+                    bitmap.recycle();
+                    handler.post(() -> capturing = false);
+                    return;
+                }
+                ScreenShareService.Reference shareRef = sourceReference(bitmap, frame, flowRect, flowEpoch, id, capturedAt);
                 VisualResult visual = matchVisual(bitmap, frame, visualRows, snapshotStarted);
                 handler.post(() -> {
                     if (id == windowId && !ocrStale(version, capturedMotion)) {
                         if (shareRef != null && ScreenShareService.active && flowEpoch == windowEpoch
-                                && flowSession == ScreenShareService.shareGeneration) {
-                            ScreenShareService.publishReference(shareRef);
+                                && flowSession == ScreenShareService.shareGeneration
+                                && ScreenShareService.publishReference(shareRef)) {
                             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_REFERENCE_READY, 1);
                         }
                         applyVisual(visual, capturedMotion, snapshotStarted, false);
@@ -2587,8 +2713,14 @@ public final class ReadingService extends AccessibilityService
         return area;
     }
 
-    private static ScreenShareService.Reference sourceReference(Bitmap bitmap, Rect frame, Rect roi, int epoch, int id) {
-        if (roi == null) return null;
+    private static long screenshotCaptureTime(ScreenshotResult result) {
+        return ShareBootstrap.screenshotTime(result.getTimestamp(), SystemClock.uptimeMillis(),
+                SystemClock.elapsedRealtimeNanos());
+    }
+
+    private static ScreenShareService.Reference sourceReference(Bitmap bitmap, Rect frame, Rect roi, int epoch, int id,
+                                                                 long capturedAt) {
+        if (roi == null || capturedAt == 0) return null;
         if (!FrameSampling.sameAspect(bitmap.getWidth(), bitmap.getHeight(), frame.width(), frame.height())
                 || !roi.intersect(frame) || roi.height() < 100 || roi.width() < frame.width() / 3) {
             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_REFERENCE_GEOMETRY_REJECTED, 1);
@@ -2610,7 +2742,7 @@ public final class ReadingService extends AccessibilityService
             }
         } finally { if (reduced != bitmap) reduced.recycle(); }
         return new ScreenShareService.Reference(epoch, id, frame.width(), frame.height(),
-                SystemClock.elapsedRealtimeNanos(), (roi.left-frame.left)*w/frame.width(),
+                capturedAt, (roi.left-frame.left)*w/frame.width(),
                 (roi.top-frame.top)*h/frame.height(), (roi.right-frame.left)*w/frame.width(),
                 (roi.bottom-frame.top)*h/frame.height(), shade);
     }
@@ -2654,61 +2786,125 @@ public final class ReadingService extends AccessibilityService
         }
         lastOcr = now;
         String ocrSource = "auto".equals(from) ? SettingsStore.source(this) : from;
-        TextRecognizer recognizer = recognizers.computeIfAbsent(ocrSource, ImageReading::recognizer);
+
         long ocrStarted = System.nanoTime();
         List<Rect> textAreas = new ArrayList<>(accessibleTextAreas);
         textAreas.addAll(protectedAreas);
         textAreas.addAll(blockingWindows);
-        recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener(task -> {
-            if (ocrStale(version, capturedMotion) || !task.isSuccessful()) {
-                recordSnapshot(snapshotStarted, pickUs, DiagnosticsRecorder.microsSince(ocrStarted),
-                        ocrStale(version, capturedMotion));
-                bitmap.recycle();
-                capturing = false;
-                return;
-            }
-            com.google.mlkit.vision.text.Text first = task.getResult();
-            long retryNow = SystemClock.uptimeMillis();
-            boolean allowRetry = ImageReading.needsRetry(first) && textAreas.size() < 28
-                    && (lastOcrRetry == 0 || retryNow - lastOcrRetry >= 3000);
-            if (!allowRetry) {
-                finishOcr(bitmap, null, first, null, frame, textAreas, from, to, version, capturedMotion,
-                        snapshotStarted, pickUs, ocrStarted, false);
-                return;
-            }
-            lastOcrRetry = retryNow;
-            try {
-                images.execute(() -> {
-                    Bitmap enhanced;
-                    try {
-                        enhanced = ImageReading.enhance(bitmap);
-                    } catch (RuntimeException | OutOfMemoryError failed) {
-                        handler.post(() -> finishOcr(bitmap, null, first, null, frame, textAreas, from, to,
-                                version, capturedMotion, snapshotStarted, pickUs, ocrStarted, true));
-                        return;
-                    }
-                    handler.post(() -> {
+        Runnable mlKit = () -> {
+            TextRecognizer recognizer = recognizers.computeIfAbsent(ocrSource, ImageReading::recognizer);
+            recognizer.process(InputImage.fromBitmap(bitmap, 0)).addOnCompleteListener(task -> {
+                if (ocrStale(version, capturedMotion) || !task.isSuccessful()) {
+                    recordSnapshot(snapshotStarted, pickUs, DiagnosticsRecorder.microsSince(ocrStarted),
+                            ocrStale(version, capturedMotion));
+                    bitmap.recycle();
+                    capturing = false;
+                    return;
+                }
+                com.google.mlkit.vision.text.Text first = task.getResult();
+                long retryNow = SystemClock.uptimeMillis();
+                boolean allowRetry = ImageReading.needsRetry(first) && textAreas.size() < 28
+                        && (lastOcrRetry == 0 || retryNow - lastOcrRetry >= 3000);
+                if (!allowRetry) {
+                    finishOcr(bitmap, null, first, null, frame, textAreas, from, to, version, capturedMotion,
+                            snapshotStarted, pickUs, ocrStarted, false);
+                    return;
+                }
+                lastOcrRetry = retryNow;
+                try {
+                    images.execute(() -> {
                         if (ocrStale(version, capturedMotion)) {
-                            finishOcr(bitmap, enhanced, first, null, frame, textAreas, from, to, version,
-                                    capturedMotion, snapshotStarted, pickUs, ocrStarted, true);
+                            handler.post(() -> finishOcr(bitmap, null, first, null, frame, textAreas, from, to,
+                                    version, capturedMotion, snapshotStarted, pickUs, ocrStarted, true));
                             return;
                         }
+                        Bitmap enhanced;
                         try {
-                            recognizer.process(InputImage.fromBitmap(enhanced, 0)).addOnCompleteListener(retry ->
-                                    finishOcr(bitmap, enhanced, first, retry.isSuccessful() ? retry.getResult() : null,
-                                            frame, textAreas, from, to, version, capturedMotion,
-                                            snapshotStarted, pickUs, ocrStarted, true));
-                        } catch (RuntimeException failed) {
-                            finishOcr(bitmap, enhanced, first, null, frame, textAreas, from, to, version,
-                                    capturedMotion, snapshotStarted, pickUs, ocrStarted, true);
+                            enhanced = ImageReading.enhance(bitmap);
+                        } catch (RuntimeException | OutOfMemoryError failed) {
+                            handler.post(() -> finishOcr(bitmap, null, first, null, frame, textAreas, from, to,
+                                    version, capturedMotion, snapshotStarted, pickUs, ocrStarted, true));
+                            return;
                         }
+                        handler.post(() -> {
+                            if (ocrStale(version, capturedMotion)) {
+                                finishOcr(bitmap, enhanced, first, null, frame, textAreas, from, to, version,
+                                        capturedMotion, snapshotStarted, pickUs, ocrStarted, true);
+                                return;
+                            }
+                            try {
+                                recognizer.process(InputImage.fromBitmap(enhanced, 0)).addOnCompleteListener(retry ->
+                                        finishOcr(bitmap, enhanced, first, retry.isSuccessful() ? retry.getResult() : null,
+                                                frame, textAreas, from, to, version, capturedMotion,
+                                                snapshotStarted, pickUs, ocrStarted, true));
+                            } catch (RuntimeException failed) {
+                                finishOcr(bitmap, enhanced, first, null, frame, textAreas, from, to, version,
+                                        capturedMotion, snapshotStarted, pickUs, ocrStarted, true);
+                            }
+                        });
                     });
+                } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+                    bitmap.recycle();
+                    capturing = false;
+                }
+            });
+
+        };
+        boolean usePaddle = SettingsStore.prefs(this).getBoolean(SettingsStore.PADDLE,false)
+                && ("en".equals(ocrSource) || "zh".equals(ocrSource));
+        if (!usePaddle && (!"en".equals(ocrSource) || !SettingsStore.prefs(this).getBoolean(SettingsStore.ENGLISH_OCR, false))) {
+            mlKit.run();
+            return;
+        }
+        try {
+            englishReader.execute(() -> {
+                if (ocrStale(version, capturedMotion)) {
+                    handler.post(() -> finishRegions(bitmap, null, null, null, frame, textAreas, from, to, version,
+                            capturedMotion, snapshotStarted, pickUs, ocrStarted, false, java.util.Collections.emptyList()));
+                    return;
+                }
+                List<TextRegion> lines = usePaddle ? paddleRows(bitmap, frame, textAreas, from, to, version, capturedMotion)
+                        : EnglishOcr.read(this, bitmap, frame, textAreas, from, to);
+                handler.post(() -> {
+                    if (lines.isEmpty() && !ocrStale(version, capturedMotion)) mlKit.run();
+                    else finishRegions(bitmap, null, null, null, frame, textAreas, from, to, version,
+                            capturedMotion, snapshotStarted, pickUs, ocrStarted, false, lines);
                 });
-            } catch (java.util.concurrent.RejectedExecutionException unavailable) {
-                bitmap.recycle();
-                capturing = false;
+            });
+        } catch (java.util.concurrent.RejectedExecutionException closed) {
+            bitmap.recycle();
+            capturing = false;
+        }
+    }
+
+    private void releasePaddle() {
+        if (paddle!=null) { paddle.close(); paddle=null; }
+    }
+
+    private List<TextRegion> paddleRows(Bitmap bitmap, Rect frame, List<Rect> excluded,
+                                        String from,String to,int version,int motion) {
+        List<TextRegion> rows=new ArrayList<>();
+        java.util.function.BooleanSupplier stale=()->destroyed || scene!=version || scrollSequence!=motion;
+        try {
+            if(stale.getAsBoolean())return rows;
+            if(paddle==null)paddle=new PaddleReader(name->getAssets().open("paddle/"+name));
+            int width=bitmap.getWidth(), height=bitmap.getHeight();
+            int[] pixels=new int[width*height];
+            bitmap.getPixels(pixels,0,width,0,0,width,height);
+            for(PaddleReader.Line line:paddle.read(pixels,width,height,stale)){
+                Rect area=ImageReading.screenBounds(new Rect(line.left(),line.top(),line.right(),line.bottom()),
+                        frame,width,height);
+                if(area!=null && !ImageReading.overlaps(area,excluded) && TextRegion.canTranslate(line.text(),from,to))
+                    rows.add(new TextRegion(area,line.text(),true,area.height(),ReadingOverlay.LEFT,
+                            android.graphics.Color.WHITE,android.graphics.Color.BLACK));
             }
-        });
+        } catch(Exception | LinkageError | OutOfMemoryError failed) {
+            releasePaddle();
+            rows.clear();
+        }
+        if(!stale.getAsBoolean()) DIAG.renderIssue(rows.isEmpty()?DiagnosticsRecorder.RenderIssue.PADDLE_FALLBACK:
+                DiagnosticsRecorder.RenderIssue.PADDLE_LINES,Math.max(1,rows.size()));
+        return rows;
     }
 
     private boolean ocrStale(int version, int capturedMotion) {
@@ -2720,7 +2916,15 @@ public final class ReadingService extends AccessibilityService
                            com.google.mlkit.vision.text.Text retry, Rect frame, List<Rect> textAreas,
                            String from, String to, int version, int capturedMotion, long snapshotStarted,
                            long pickUs, long ocrStarted, boolean retried) {
-        if (ocrStale(version, capturedMotion) || first == null) {
+        finishRegions(bitmap, enhanced, first, retry, frame, textAreas, from, to, version, capturedMotion,
+                snapshotStarted, pickUs, ocrStarted, retried, null);
+    }
+
+    private void finishRegions(Bitmap bitmap, Bitmap enhanced, com.google.mlkit.vision.text.Text first,
+                           com.google.mlkit.vision.text.Text retry, Rect frame, List<Rect> textAreas,
+                           String from, String to, int version, int capturedMotion, long snapshotStarted,
+                           long pickUs, long ocrStarted, boolean retried, List<TextRegion> lines) {
+        if (ocrStale(version, capturedMotion) || (first == null && lines == null)) {
             recordSnapshot(snapshotStarted, pickUs, DiagnosticsRecorder.microsSince(ocrStarted),
                     ocrStale(version, capturedMotion));
             if (enhanced != null) enhanced.recycle();
@@ -2730,12 +2934,21 @@ public final class ReadingService extends AccessibilityService
         }
         try {
             images.execute(() -> {
+                if (ocrStale(version, capturedMotion)) {
+                    handler.post(() -> {
+                        capturing = false;
+                        recordSnapshot(snapshotStarted, pickUs, DiagnosticsRecorder.microsSince(ocrStarted), true);
+                    });
+                    if (enhanced != null) enhanced.recycle();
+                    bitmap.recycle();
+                    return;
+                }
                 List<TextRegion> styled = new ArrayList<>();
                 Map<String, Long> fingerprints = new HashMap<>();
                 android.os.Trace.beginSection("Qingi/OCR_POSTPROCESS");
                 try {
                     int[] skips = {0};
-                    List<TextRegion> found = ImageReading.regions(first, frame, bitmap.getWidth(),
+                    List<TextRegion> found = lines != null ? lines : ImageReading.regions(first, frame, bitmap.getWidth(),
                             bitmap.getHeight(), textAreas, from, to, count -> skips[0] += count);
                     int firstCount = found.size();
                     int added = retry == null ? 0 : ImageReading.addMissing(found, ImageReading.regions(retry, frame,
@@ -2850,6 +3063,7 @@ public final class ReadingService extends AccessibilityService
         boolean retryPlacement = false;
         String from = SettingsStore.source(this), to = SettingsStore.target(this);
         boolean online = SettingsStore.online(this);
+        boolean useBergamot=SettingsStore.prefs(this).getBoolean(SettingsStore.BERGAMOT,false);
         for (TextRegion region : visible) {
             LiveAnchor anchor = anchors.get(RegionKey.of(region));
             if (anchor != null && moving && !anchor.pending && !anchor.staleHidden
@@ -2866,7 +3080,7 @@ public final class ReadingService extends AccessibilityService
                 ready.put(region, !moving ? Long.MAX_VALUE : anchor.trustedAt);
                 anchor.cachePlacementRetry = false;
             } else if (anchor != null && anchor.node != null
-                    && Rect.intersects(region.bounds, viewport) && translator.get(from, to, online, region.source) != null) {
+                    && Rect.intersects(region.bounds, viewport) && translator.cachedForDisplay(from, to, online, useBergamot, region.source) != null) {
                 if (moving) recoveryAnchors.offer(RegionKey.of(region), now);
                 if (!anchor.cachePlacementRetry) {
                     anchor.cachePlacementRetry = true;
@@ -2875,7 +3089,7 @@ public final class ReadingService extends AccessibilityService
             }
         }
         frame.addAll(imageText);
-        overlay.update(frame, viewport, to, text -> translator.get(from, to, online, text),
+        overlay.update(frame, viewport, to, text -> translator.cachedForDisplay(from, to, online, useBergamot, text),
                 SettingsStore.fontScale(this),
                 SettingsStore.compare(this), protectedAreas, accessibleTextAreas, blockingWindows, moving,
                 region -> region.fromImage ? Long.MAX_VALUE : ready.getOrDefault(region, 0L));
@@ -2897,7 +3111,7 @@ public final class ReadingService extends AccessibilityService
         recoveryAnchors.clear();
         visible = Collections.emptyList();
         anchors.clear();
-        ScreenShareService.reference = null;
+        ScreenShareService.clearReference();
         visualTemplates.clear();
         handler.removeCallbacks(visualSettle);
         groupOrigins.clear();
@@ -2993,6 +3207,7 @@ public final class ReadingService extends AccessibilityService
         final CoverGeometry.Placement placement;
         final ScrollFollow.Guard guard = new ScrollFollow.Guard();
         boolean pending, independent, sharedMotion, provisional, cachePlacementRetry, staleHidden;
+        long unusableSince;
         ScrollMath.Paragraph paragraph;
         ParagraphQuery.Signature lookup;
 
@@ -3029,9 +3244,9 @@ public final class ReadingService extends AccessibilityService
                             List<ScreenArea> areas, boolean web,
                             boolean sensitive, int inspected, int interactive, int skipped, List<AheadReading.Candidate> upcoming) {}
     private record NodeEntry(AccessibilityNodeInfo node, ScrollGroups.Container container, boolean web,
-                             long acquiredAt, int hiddenDepth, Rect aheadParent, String path) {
+                             long acquiredAt, int hiddenDepth, Rect aheadParent, String path, CardPlacement.Box card) {
         NodeEntry(AccessibilityNodeInfo node, ScrollGroups.Container container, boolean web) {
-            this(node, container, web, SystemClock.elapsedRealtimeNanos(), 0, null, "");
+            this(node, container, web, SystemClock.elapsedRealtimeNanos(), 0, null, "", null);
         }
     }
 }

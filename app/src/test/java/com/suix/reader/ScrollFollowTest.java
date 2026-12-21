@@ -31,33 +31,27 @@ public class ScrollFollowTest {
         assertTrue(guard.accept(2305, 2307, ms(285), false));
     }
 
-    @Test public void predictionStopsOnFirstReversalAndTapersWithoutObservations() {
+    @Test public void leadAbsoluteClosedLoopBlendsInsteadOfCancelling() {
         ScrollFollow.Lead lead = new ScrollFollow.Lead();
+        lead.setFrameIntervalSec(1f / 120f);
         lead.observe(0, ms(100));
-        lead.observe(-45, ms(112));
-        assertEquals(0, lead.offset(ms(114), true));
-        lead.observe(-95, ms(124));
-        int normal = lead.offset(ms(137), true);
-        assertTrue(normal < 0 && normal >= -40);
-        assertTrue(Math.abs(lead.offset(ms(153), true)) < Math.abs(normal));
-        assertEquals(0, lead.offset(ms(157), true));
-        assertEquals(0, lead.offset(ms(138), false));
-        lead.observe(-65, ms(140)); // first reverse observation disables old velocity
-        assertEquals(0, lead.offset(ms(143), true));
-        lead.observe(-35, ms(152));
-        assertTrue(lead.offset(ms(153), true) > 0);
-        lead.observe(-75, ms(145)); // late packet cannot re-enable prior direction
-        assertTrue(lead.offset(ms(153), true) > 0);
+        lead.observe(-40, ms(108));
+        lead.observe(-80, ms(116));
+        float predicted = lead.predictedY();
+        lead.offset(ms(120), true);
+        float residual = lead.correctToAnchor(-80f);
+        assertEquals(-80f - predicted, residual, 1.5f);
+        int after = lead.offset(ms(122), true);
+        assertTrue(Math.abs(after) <= 180);
+        assertEquals(0, lead.offset(ms(120), false));
     }
 
-    @Test public void freshSampleDoesNotThrowTheOverlayAheadOfTheText() {
+    @Test public void leadStopsCoastingWhenStale() {
         ScrollFollow.Lead lead = new ScrollFollow.Lead();
         lead.observe(0, ms(100));
-        lead.observe(40, ms(112));
-        lead.observe(80, ms(124));
-        assertEquals(0, lead.offset(ms(124), true));
-        int coast = lead.offset(ms(132), true);
-        assertTrue(coast > 0 && coast <= 18);
+        lead.observe(40, ms(108));
+        lead.observe(80, ms(116));
+        assertEquals(0, lead.offset(ms(160), true));
         assertFalse(ScrollFollow.acceptContainerStep(0, 543));
         assertTrue(ScrollFollow.acceptContainerStep(0, 38));
         assertEquals(11, ScrollFollow.containerDx(100f, 111f));
@@ -77,11 +71,5 @@ public class ScrollFollowTest {
         assertEquals(32, ScrollFollow.consensusDelta(deltas, 4));
         int[] alone = {400};
         assertEquals(ScrollFollow.NO_PAGE_STEP, ScrollFollow.consensusDelta(alone, 1));
-    }
-
-    @Test public void projectedParagraphMustNotCrossClipOrMoveACroppedParagraph() {
-        assertTrue(ScrollFollow.projectionStable(20, 50, 120, 0, 150));
-        assertFalse(ScrollFollow.projectionStable(40, 50, 120, 0, 150));
-        assertFalse(ScrollFollow.projectionStable(20, -5, 120, 0, 150));
     }
 }

@@ -39,6 +39,16 @@ final class ParagraphRhythm {
         return gap >= Math.max(2, pitch / 4) ? (int) gap : 0;
     }
 
+    /**
+     * While the page is moving, or has just stopped, the translation stays on the mask.
+     * Walking the paragraph gap across frames is the creep seen after every fling.
+     */
+    static int weldedOffset(boolean holdOnMask, int current, int rhythmShift, int settleStep) {
+        if (holdOnMask) return 0;
+        int target = rhythmShift == SEPARATE ? 0 : rhythmShift;
+        return easedShift(current, target, settleStep);
+    }
+
     /** Move toward the new paragraph gap a little each frame so a blocked jump does not snap. */
     static int easedShift(int previous, int target, int maxStep) {
         if (target == SEPARATE) target = 0;

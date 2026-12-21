@@ -15,6 +15,7 @@ final class TextRegion {
     final Rect bounds;
     final Rect cover;
     final Rect clip;
+    final CardPlacement.Box card;
     final String source;
     final int background;
     final int backgroundEnd;
@@ -40,13 +41,14 @@ final class TextRegion {
     TextRegion(Rect bounds, Rect clip, String source, boolean fromImage, float lineHeight, int alignment,
                int fontStyle, int background, int backgroundEnd, boolean horizontalGradient, int foreground) {
         this(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle, background,
-                backgroundEnd, horizontalGradient, foreground, 0, 0, false, false, !fromImage, false, bounds, null);
+                backgroundEnd, horizontalGradient, foreground, 0, 0, false, false, !fromImage, false, bounds, null, null);
     }
 
     private TextRegion(Rect bounds, Rect clip, String source, boolean fromImage, float lineHeight,
                        int alignment, int fontStyle, int background, int backgroundEnd,
                        boolean horizontalGradient, int foreground, int group, int nodeId, boolean web,
-                       boolean inkVerified, boolean glyphFallback, boolean complexBackgroundFallback, Rect cover, Lines lines) {
+                       boolean inkVerified, boolean glyphFallback, boolean complexBackgroundFallback, Rect cover, Lines lines, CardPlacement.Box card) {
+        this.card = card;
         this.lines = lines;
         this.bounds = new Rect(bounds);
         this.cover = new Rect(cover);
@@ -70,12 +72,12 @@ final class TextRegion {
 
     TextRegion inGroup(int id, Rect viewport, boolean webText) {
         return new TextRegion(bounds, viewport, source, fromImage, lineHeight, alignment, fontStyle,
-                background, backgroundEnd, horizontalGradient, foreground, id, nodeId, webText, inkVerified, glyphFallback, complexBackgroundFallback, cover, lines);
+                background, backgroundEnd, horizontalGradient, foreground, id, nodeId, webText, inkVerified, glyphFallback, complexBackgroundFallback, cover, lines, card);
     }
 
     TextRegion fromNode(int id) {
         return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle,
-                background, backgroundEnd, horizontalGradient, foreground, group, id, web, inkVerified, glyphFallback, complexBackgroundFallback, cover, lines);
+                background, backgroundEnd, horizontalGradient, foreground, group, id, web, inkVerified, glyphFallback, complexBackgroundFallback, cover, lines, card);
     }
 
     TextRegion atPosition(Rect position, Rect viewport) {
@@ -85,36 +87,48 @@ final class TextRegion {
                 position.right + (cover.right - bounds.right), position.bottom + (cover.bottom - bounds.bottom));
         return new TextRegion(position, viewport, source, fromImage, lineHeight, alignment, fontStyle,
                 background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web,
-                inkVerified, glyphFallback, complexBackgroundFallback, mask, lines);
+                inkVerified, glyphFallback, complexBackgroundFallback, mask, lines,
+                card == null ? null : CardPlacement.follow(card, cardBox(bounds), cardBox(position)));
+    }
+
+    static CardPlacement.Box cardBox(Rect rect) {
+        return new CardPlacement.Box(rect.left, rect.top, rect.right, rect.bottom);
+    }
+
+    TextRegion withCard(CardPlacement.Box next) {
+        if (fromImage || next == null || !next.contains(cardBox(bounds))) return this;
+        return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle,
+                background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web,
+                inkVerified, glyphFallback, complexBackgroundFallback, cover, lines, next);
     }
 
     TextRegion withCover(Rect mask) {
         return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle,
                 background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web,
-                inkVerified, glyphFallback, complexBackgroundFallback, mask, lines);
+                inkVerified, glyphFallback, complexBackgroundFallback, mask, lines, card);
     }
 
     TextRegion withLines(Lines sourceLines) {
         if (java.util.Objects.equals(lines, sourceLines)) return this;
         return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle, background,
                 backgroundEnd, horizontalGradient, foreground, group, nodeId, web, inkVerified,
-                glyphFallback, complexBackgroundFallback, cover, sourceLines);
+                glyphFallback, complexBackgroundFallback, cover, sourceLines, card);
     }
 
     TextRegion withGlyphFallback(boolean fallback) {
         return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle,
                 background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web,
-                inkVerified, fallback, complexBackgroundFallback, cover, lines);
+                inkVerified, fallback, complexBackgroundFallback, cover, lines, card);
     }
 
     TextRegion withColors(int first, int last, boolean horizontal, int ink, boolean fallback) {
         return new TextRegion(bounds, clip, source, fromImage, lineHeight, alignment, fontStyle,
-                first, last, horizontal, ink, group, nodeId, web, inkVerified, glyphFallback, fallback, cover, lines);
+                first, last, horizontal, ink, group, nodeId, web, inkVerified, glyphFallback, fallback, cover, lines, card);
     }
 
     TextRegion withAppearance(float line, int align, int style, boolean hasInk) {
         return new TextRegion(bounds, clip, source, fromImage, line, align, style,
-                background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web, hasInk, glyphFallback, complexBackgroundFallback, cover, lines);
+                background, backgroundEnd, horizontalGradient, foreground, group, nodeId, web, hasInk, glyphFallback, complexBackgroundFallback, cover, lines, card);
     }
 
     enum Eligibility { TRANSLATE, SHORT, TARGET_SCRIPT, OTHER }

@@ -25,7 +25,6 @@ import android.text.InputType;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -33,26 +32,23 @@ import java.io.IOException;
 import java.io.OutputStream;
 
 public final class MainActivity extends Activity implements TranslationEngine.Listener {
-    private static final int PAPER = 0xfff7f6f0;
-    private static final int WHITE = 0xfffffefa;
-    private static final int INK = 0xff142c25;
-    private static final int MUTED = 0xff54665e;
-    private static final int LINE = 0xffe4e7dd;
-    private static final int GREEN = 0xff174236;
-    private static final int LIME = 0xffe7f58d;
+    private static final int PAPER = 0xff0d171b;
+    private static final int WHITE = 0xff17262c;
+    private static final int INK = 0xfff1f6f4;
+    private static final int MUTED = 0xffa7bbc0;
+    private static final int LINE = 0xff293b42;
+    private static final int GREEN = 0xff92e6c6;
+    private static final int LIME = 0xff163638;
     private static final int CREATE_DIAGNOSTICS = 42;
 
 
     private final TranslationEngine engine = TranslationEngine.INSTANCE;
     private SharedPreferences prefs;
     private TextView action, share;
-    private final Runnable shareState = () -> share.setText(ScreenShareService.active ? "停止共享屏幕" : "共享屏幕 · 连续跟随");
+    private final Runnable shareState = () -> share.setText(ScreenShareService.active ? "共享中 · 停止" : "未共享  ›");
     private TextView status;
     private TextView direction;
     private TextView heroSubtitle;
-    private TextView sourceValue;
-    private TextView targetValue;
-    private TextView modelValue;
     private TextView modeValue;
     private TextView fontValue;
     private TextView compareValue;
@@ -78,6 +74,16 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         }
         setContentView(createPage());
         engine.addListener(this);
+        packs().listen(packListener);
+        if (savedInstanceState != null) {
+            if (savedInstanceState.getBoolean("settingsPage")) openSettings();
+            int tab=savedInstanceState.getInt("languageTab",-1);
+            if (tab>=0) {
+                openLanguages(tab);
+                viewingBergamot=savedInstanceState.getBoolean("directions",viewingBergamot);
+                search.setText(savedInstanceState.getString("languageQuery",""));
+            }
+        }
         openPanel(getIntent());
     }
 
@@ -111,11 +117,19 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
 
     @Override protected void onSaveInstanceState(Bundle out) {
         out.putBoolean("preview", previewTranslated);
+        out.putBoolean("settingsPage",currentPage==settingsPage
+                || currentPage==languagePage && returnPage==settingsPage);
+        if (currentPage==languagePage) {
+            out.putInt("languageTab",languageTab);
+            out.putBoolean("directions",viewingBergamot);
+            out.putString("languageQuery",search.getText().toString());
+        }
         if (pendingReportNames != null) out.putStringArrayList("pendingReports", pendingReportNames);
         super.onSaveInstanceState(out);
     }
 
     @Override protected void onDestroy() {
+        packs().unlisten(packListener);
         engine.removeListener(this);
         if (ScreenShareService.stateChanged == shareState) ScreenShareService.stateChanged = null;
         super.onDestroy();
@@ -125,9 +139,119 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         sync();
     }
 
+    private View home, settingsPage, returnPage, currentPage;
+    private LinearLayout root;
+    private final TextView[] modes=new TextView[4], ocrModes=new TextView[4];
+    private TextView ocrNote, permission, packEntry, languageEntry;
+    private boolean online(){return SettingsStore.online(this);}
+    private void show(View page){
+        root.removeAllViews();
+        root.addView(page,new LinearLayout.LayoutParams(-1,-1));
+        currentPage=page;
+    }
+    private void openSettings(){show(settingsPage);}
+    @Override public void onBackPressed(){
+        if(currentPage==languagePage) closeLanguages();
+        else if(currentPage==settingsPage) show(home);
+        else super.onBackPressed();
+    }
+    private LinearLayout card(){
+        LinearLayout c=column();
+        c.setBackground(shape(WHITE,19,LINE));
+        return c;
+    }
+    private TextView button(String title,Runnable click){
+        TextView b=label(title,14,GREEN,true);
+        b.setMinHeight(dp(48));
+        b.setMinWidth(dp(48));
+        b.setPadding(dp(15),dp(6),dp(15),dp(6));
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(ripple(WHITE,18,LINE));
+        b.setOnClickListener(v->click.run());
+        return b;
+    }
+    private LinearLayout header(String title,Runnable back){
+        LinearLayout h=row();
+        h.setGravity(Gravity.CENTER_VERTICAL);
+        TextView arrow=button("‹",back);
+        arrow.setTextSize(26);
+        arrow.setContentDescription("返回");
+        h.addView(arrow);
+        TextView name=label(title,21,INK,true);
+        name.setPadding(dp(14),0,0,0);
+        h.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        return h;
+    }
+    private TextView note(LinearLayout parent){
+        TextView n=label("",13,MUTED,false);
+        n.setLineSpacing(dp(3),1);
+        n.setPadding(dp(15),dp(5),dp(15),dp(14));
+        insert(parent,n,0);
+        return n;
+    }
+    private LinearLayout segments(TextView[] buttons,String[] titles,java.util.function.IntConsumer change){
+        LinearLayout grid=column();
+        LinearLayout strip=row();
+        strip.setPadding(dp(6),dp(6),dp(6),dp(6));
+        for(int i=0;i<titles.length;i++){
+            if(i==2 && titles.length==4){
+                grid.addView(strip);
+                strip=row();
+                strip.setPadding(dp(6),0,dp(6),dp(6));
+            }
+            int index=i;
+            TextView b=buttons[i]=button(titles[i],()->change.accept(index));
+            b.setPadding(dp(2),dp(5),dp(2),dp(5));
+            b.setTextSize(13);
+            strip.addView(b,new LinearLayout.LayoutParams(0,-1,1));
+        }
+        grid.addView(strip);
+        return grid;
+    }
+    private void highlight(TextView[] buttons,int selected){
+        for(int i=0;i<buttons.length;i++){
+            boolean on=i==selected;
+            buttons[i].setSelected(on);
+            buttons[i].setBackground(ripple(on?0xff244b46:0,14,on?0xff457d70:0));
+            buttons[i].setTextColor(on?GREEN:MUTED);
+        }
+    }
+    private int mode(){return online()?(prefs.getBoolean(SettingsStore.MEMORY_FIRST,false)?1:0):prefs.getBoolean(SettingsStore.BERGAMOT,false)?3:2;}
+    private void selectMode(int index){
+        if(mode()==index) {
+            if(index==3 && !packs().complete(SettingsStore.source(this),SettingsStore.target(this))){openLanguages(2);return;}
+            if(index==3 && engine.bergamotState()==TranslationEngine.State.ERROR && SettingsStore.active(this))prepareActive(true);
+            return;
+        }
+        if(index==3 && BergamotPacks.route(SettingsStore.source(this),SettingsStore.target(this)).isEmpty()){
+            toast("请先选择 Bergamot 支持的语言");
+            openLanguages(0);return;
+        }
+        Runnable save=()->{
+            prefs.edit().putBoolean(SettingsStore.ONLINE,index<2)
+                    .putBoolean(SettingsStore.BERGAMOT,index==3)
+                    .putBoolean(SettingsStore.MEMORY_FIRST,index==1).apply();
+            if(index==3 && !packs().complete(SettingsStore.source(this),SettingsStore.target(this)))openLanguages(2);
+            if(SettingsStore.active(this)) prepareActive(true);
+            sync();
+        };
+        if(!online() && index<2 && prefs.getBoolean(SettingsStore.ACTIVE,false)){
+            new AlertDialog.Builder(this).setTitle("切换到在线翻译")
+                .setMessage("待译文字将发给翻译服务，截图留在本机。")
+                .setPositiveButton("切换",(d,i)->save.run()).setNegativeButton("取消",null).show();
+        } else save.run();
+    }
+    private void chooseOcr(int index){
+        if(index!=0 && Build.VERSION.SDK_INT<34){
+            toast("图片识别需要 Android 14 或更高版本");return;
+        }
+        prefs.edit().putBoolean(SettingsStore.OCR,index!=0)
+                .putBoolean(SettingsStore.PADDLE,index==3).putBoolean(SettingsStore.ENGLISH_OCR,index==2).apply();
+        sync();
+    }
+    private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_SHORT).show();}
     private View createPage() {
         ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
         scroll.setClipToPadding(false);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setBackgroundColor(PAPER);
@@ -135,7 +259,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         page.setGravity(Gravity.CENTER_HORIZONTAL);
         scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
         LinearLayout content = column();
-        content.setPadding(dp(22), dp(14), dp(22), dp(32));
+        content.setPadding(dp(18), dp(14), dp(18), dp(32));
         int screen = getResources().getDisplayMetrics().widthPixels;
         page.addView(content, new LinearLayout.LayoutParams(Math.min(screen, dp(550)), -2));
 
@@ -148,53 +272,77 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
             Toast.makeText(this, "已发送测试错误", Toast.LENGTH_SHORT).show();
             return true;
         });
-        Mark appMark = new Mark(false);
+        Mark appMark = new Mark();
         appMark.setBackground(shape(GREEN, 13, Color.TRANSPARENT));
         masthead.addView(appMark, new LinearLayout.LayoutParams(dp(43), dp(43)));
         LinearLayout.LayoutParams brandParams = new LinearLayout.LayoutParams(-2, -2);
         brandParams.leftMargin = dp(12);
         masthead.addView(brand, brandParams);
         masthead.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
-        status = label("", 12, GREEN, true);
-        status.setPadding(dp(12), dp(7), dp(12), dp(7));
-        masthead.addView(status);
-        content.addView(masthead, new LinearLayout.LayoutParams(-1, dp(48)));
+        TextView gear = button("设置", this::openSettings);
+        masthead.addView(gear);
+        insert(content,masthead,0);
 
         FrameLayout hero = new FrameLayout(this);
-        hero.setBackground(shape(GREEN, 26, Color.TRANSPARENT));
+        hero.setBackground(shape(WHITE,24,0));
         hero.setClipToOutline(true);
-        FrameLayout.LayoutParams patternParams = new FrameLayout.LayoutParams(dp(142), dp(155), Gravity.TOP | Gravity.END);
-        patternParams.setMarginEnd(dp(1));
-        patternParams.topMargin = dp(3);
-        hero.addView(new Mark(true), patternParams);
-        LinearLayout heroBody = column();
-        heroBody.setPadding(dp(20), dp(21), dp(20), dp(18));
-        hero.addView(heroBody, new FrameLayout.LayoutParams(-1, -2));
-        TextView title = label("伴随翻译", 29, WHITE, true);
-        heroBody.addView(title);
-        direction = label("", 15, LIME, true);
-        insert(heroBody, direction, 6);
-        heroSubtitle = label("", 13, 0xffd1e1d7, false);
-        heroSubtitle.setLineSpacing(dp(3), 1);
-        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(-1, -2);
-        subtitleParams.topMargin = dp(8);
-        subtitleParams.rightMargin = dp(72);
-        heroBody.addView(heroSubtitle, subtitleParams);
-        action = label("", 15, INK, true);
-        action.setGravity(Gravity.CENTER);
-        action.setMinHeight(dp(49));
-        action.setBackground(ripple(LIME, 15, Color.TRANSPARENT));
-        action.setOnClickListener(view -> toggleReading());
-        insert(heroBody, action, 23);
-        share = label("共享屏幕 · 连续跟随", 15, WHITE, true);
-        share.setGravity(Gravity.CENTER);
-        share.setMinHeight(dp(44));
-        share.setBackground(ripple(GREEN, 15, 0xff819b8f));
-        share.setOnClickListener(view -> startOrStopScreenShare());
-        insert(heroBody, share, 8);
-        insert(heroBody, label("画面只在本机检测滚动，可随时停止。", 12, 0xffd1e1d7, false), 4);
-        insert(content, hero, 18);
+        hero.addView(new Horizon(this),new FrameLayout.LayoutParams(-1,-1));
+        LinearLayout body=column();
+        body.setPadding(dp(20),dp(18),dp(20),dp(19));
+        status=label("",12,GREEN,true);
+        body.addView(status);
+        direction=label("",21,INK,true);
+        direction.setMaxWidth(dp(191));
+        body.addView(direction);
+        direction.setPadding(0,dp(7),0,dp(20));
+        action=button("",this::toggleReading);
+        action.setBackground(ripple(GREEN,24,0));
+        action.setTextColor(PAPER);
+        action.setTextSize(16);
+        action.setMinWidth(dp(148));
+        body.addView(action,new LinearLayout.LayoutParams(-2,-2));
+        hero.addView(body,new FrameLayout.LayoutParams(-1,-2));
+        insert(content,hero,15);
+        heroSubtitle=label("",13,MUTED,false);
+        insert(content,heroSubtitle,10);
 
+        insert(content,section("翻译引擎"),16);
+        LinearLayout translation=card();
+        insert(translation,segments(modes,new String[]{"智能在线","MyMemory","ML Kit 离线","Bergamot"},this::selectMode),0);
+        modeValue=note(translation);
+        divider(translation);
+        languageEntry=setting(translation,"语言与语言包",false,()->openLanguages(online()?1:0));
+        insert(content,translation,10);
+
+        insert(content,section("识别引擎"),16);
+        LinearLayout recognition=card();
+        insert(recognition,segments(ocrModes,new String[]{"仅文字","ML Kit","Tesseract","PaddleOCR"},this::chooseOcr),0);
+        ocrNote=note(recognition);
+        insert(content,recognition,10);
+
+        insert(content,section("权限状态"),16);
+        LinearLayout permissions=card();
+        permission=setting(permissions,"无障碍服务",true,()->{
+            if(!SettingsStore.granted(this)) toggleReading();
+            else startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        });
+        share=setting(permissions,"屏幕共享 · 可选",false,this::startOrStopScreenShare);
+        insert(content,permissions,10);
+        insert(content,label("共享画面只在本机辅助跟随，可随时停止。",12,MUTED,false),8);
+        home=scroll;
+        ScrollView settingsScroll=new ScrollView(this);
+        settingsScroll.setBackgroundColor(PAPER);
+        LinearLayout settingsContent=column();
+        settingsContent.setPadding(dp(18),dp(12),dp(18),dp(36));
+        settingsScroll.addView(settingsContent);
+        content=settingsContent;
+        insert(content,header("设置",()->show(home)),0);
+        LinearLayout controls=card();
+        packEntry=setting(controls,"语言与语言包",true,()->openLanguages(2));
+        fontValue=setting(controls,"译文字号",true,this::chooseFontSize);
+        compareValue=setting(controls,"原文对照",true,()->toggle(SettingsStore.COMPARE,false));
+        ballValue=setting(controls,"悬浮球",false,()->toggle(SettingsStore.BALL,true));
+        insert(content,controls,16);
         insert(content, section("排版示例"), 23);
         LinearLayout preview = column();
         preview.setPadding(dp(14), dp(14), dp(14), dp(12));
@@ -202,8 +350,8 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
 
         LinearLayout browserBar = row();
         browserBar.setGravity(Gravity.CENTER_VERTICAL);
-        Mark browserMark = new Mark(false);
-        browserMark.setBackground(shape(0xffe8eee6, 8, Color.TRANSPARENT));
+        Mark browserMark = new Mark();
+        browserMark.setBackground(shape(0xff244b46, 8, Color.TRANSPARENT));
         browserBar.addView(browserMark, new LinearLayout.LayoutParams(dp(29), dp(29)));
         TextView browserTitle = label("旅行手记", 12, MUTED, true);
         LinearLayout.LayoutParams browserTitleParams = new LinearLayout.LayoutParams(0, -2, 1);
@@ -211,7 +359,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         browserBar.addView(browserTitle, browserTitleParams);
         LinearLayout tabs = row();
         tabs.setPadding(dp(3), dp(3), dp(3), dp(3));
-        tabs.setBackground(shape(0xffedf0e8, 10, Color.TRANSPARENT));
+        tabs.setBackground(shape(0xff102026, 10, Color.TRANSPARENT));
         originalTab = tab("原文", false);
         translatedTab = tab("译文", true);
         tabs.addView(originalTab);
@@ -221,7 +369,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
 
         LinearLayout article = column();
         article.setPadding(dp(12), dp(12), dp(12), dp(12));
-        article.setBackground(shape(0xfff3f4ec, 13, Color.TRANSPARENT));
+        article.setBackground(shape(0xff102026, 13, Color.TRANSPARENT));
         previewTitle = label("", 19, INK, true);
         previewText = label("", 13, MUTED, false);
         previewText.setLineSpacing(dp(4), 1);
@@ -231,50 +379,13 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         insert(content, preview, 9);
         syncPreview();
 
-        insert(content, section("翻译设置"), 22);
-        LinearLayout controls = column();
-        controls.setBackground(shape(WHITE, 22, LINE));
-        sourceValue = setting(controls, "原文语言", true, () -> {
-            if (SettingsStore.online(this)) {
-                new AlertDialog.Builder(this).setTitle("自动识别原文")
-                        .setMessage("在线翻译自动识别语种。图片识字会使用这里选择的文字体系。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("选择图片识字语言", (dialog, button) -> chooseLanguage(true)).show();
-            } else chooseLanguage(true);
-        });
-        targetValue = setting(controls, "译文语言", true, () -> chooseLanguage(false));
-        modeValue = setting(controls, "翻译方式", true, this::chooseTranslationMode);
-        fontValue = setting(controls, "译文字号", true, this::chooseFontSize);
-        compareValue = setting(controls, "原文对照", true, () -> toggle(SettingsStore.COMPARE, false));
-        ballValue = setting(controls, "悬浮球", true, () -> toggle(SettingsStore.BALL, true));
+        controls=card();
+        insert(content,section("服务与工具"),20);
         azureGroup = column();
         azureValue = setting(azureGroup, "微软翻译", true, () -> chooseOnlineProvider(false));
         baiduValue = setting(azureGroup, "百度翻译（英译中）", true, () -> chooseOnlineProvider(true));
         controls.addView(azureGroup);
-        LinearLayout modelGroup = column();
-        modelValue = setting(modelGroup, "离线翻译模型", true, () -> {
-            engine.prepareOfflineModels(SettingsStore.source(this), SettingsStore.target(this), true);
-            sync();
-        });
-        controls.addView(modelGroup);
-
-        LinearLayout ocrRow = row();
-        ocrRow.setGravity(Gravity.CENTER_VERTICAL);
-        ocrRow.setPadding(dp(15), dp(11), dp(15), dp(11));
-        LinearLayout ocrBody = column();
-        ocrBody.addView(label("图片与画面识字", 15, INK, true));
-        TextView ocrNote = label(Build.VERSION.SDK_INT >= 34 ? "识别截图、漫画和自绘文字；难辨小字会在本机补扫" : "适用于 Android 14 及以上", 11, MUTED, false);
-        insert(ocrBody, ocrNote, 3);
-        ocrRow.addView(ocrBody, new LinearLayout.LayoutParams(0, -2, 1));
-        Switch ocr = new Switch(this);
-        ocr.setContentDescription("图片与画面识字");
-        ocr.setChecked(SettingsStore.ocr(this));
-        ocr.setEnabled(Build.VERSION.SDK_INT >= 34);
-        ocr.setOnCheckedChangeListener((button, checked) -> prefs.edit().putBoolean(SettingsStore.OCR, checked).apply());
-        ocrRow.addView(ocr, new LinearLayout.LayoutParams(-2, dp(38)));
-        controls.addView(ocrRow);
         if (Build.VERSION.SDK_INT >= 33) {
-            divider(controls);
             setting(controls, "快捷设置开关", false, this::addTile).setText("添加");
         }
         divider(controls);
@@ -285,7 +396,10 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         privacy.setLineSpacing(dp(4), 1);
         privacy.setPadding(dp(3), 0, dp(3), 0);
         insert(content, privacy, 14);
-        return scroll;
+        settingsPage=settingsScroll;
+        root=column();
+        show(home);
+        return root;
     }
 
     private void chooseReportDestination() {
@@ -500,49 +614,72 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         String source = SettingsStore.source(this);
         String target = SettingsStore.target(this);
         boolean online = SettingsStore.online(this);
-        TranslationEngine.State current = engine.stateFor(source, target, online);
+        boolean bergamot=mode()==3;
+        boolean available=bergamot && packs().complete(source,target);
+        TranslationEngine.State current = bergamot ? engine.bergamotState() : engine.stateFor(source, target, online);
         TranslationEngine.State model = engine.stateFor(source, target, false);
         boolean limited = online && engine.onlineThrottled();
-        direction.setText((online ? "自动识别" : SettingsStore.name(source)) + " → " + SettingsStore.name(target)
-                + (online ? " · 在线" : " · 离线"));
-        status.setText(!granted ? "○ 未授权" : !active ? "○ 已暂停" : switch (current) {
-            case READY -> limited && model != TranslationEngine.State.READY ? "○ 在线限流" : "● 运行中";
-            case ERROR -> limited ? "○ 在线限流" : online ? "○ 网络异常" : "○ 模型不可用";
-            default -> "○ 准备中";
+        direction.setText((online ? "自动识别" : SettingsStore.name(source)) + "  →  " + SettingsStore.name(target));
+        status.setText(!granted ? "待授权" : !active ? "已暂停" : switch (current) {
+            case READY -> limited && model!=TranslationEngine.State.READY ? "在线限流" : "正在翻译";
+            case ERROR -> online ? "在线服务异常" : "语言包不可用";
+            default -> "准备中";
         });
-        status.setBackground(shape(active && current == TranslationEngine.State.READY
-                && (!limited || model == TranslationEngine.State.READY) ? 0xffe5efc5 : 0xffeaece4, 18, Color.TRANSPARENT));
-        action.setText(active ? "暂停伴随翻译" : "开启伴随翻译");
+        permission.setText(granted ? "已授权  ›" : "去授权  ›");
+        permission.setTextColor(granted?GREEN:0xffffcf8a);
+        action.setText(active ? "Ⅱ   暂停翻译" : "▶   启动翻译");
         heroSubtitle.setText(active ? switch (current) {
             case READY -> limited && model != TranslationEngine.State.READY
                     ? "在线服务已限流。准备离线模型后，可用于回退。" : "切换到其他应用，译文会随页面更新。";
-            case ERROR -> limited ? "在线服务已限流。可在翻译设置中准备离线模型。"
+            case ERROR -> limited ? "在线服务已限流。可下载离线语言包。"
                     : online ? "在线服务暂不可用，稍后自动重试。"
-                    : modelErrorLabel(engine.modelError(source, target)) + "。可在翻译设置中重试。";
+                    : modelErrorLabel(engine.modelError(source, target)) + "。可在语言包中重试。";
             default -> online ? "切换到其他应用即可开始在线翻译。"
                     : "正在准备设备端翻译模型，请保持网络连接。";
-        } : online ? "开启并授权后即可在线翻译，无需填写密钥。"
+        } : online ? "无需密钥，待译文字会发送给在线服务。"
                 : granted ? "开启后，切换到常用应用即可在原位阅读译文。"
                 : "开启伴随翻译并授权一次，即可在正在使用的应用上翻译。");
+        if(bergamot){
+            if(!available){
+                heroSubtitle.setText("打开语言与语言包，下载当前方向的模型。");
+                if(active)status.setText("等待语言包");
+            } else if(active && current==TranslationEngine.State.ERROR)
+                heroSubtitle.setText("Bergamot 加载失败，点引擎重试或改用 ML Kit。");
+            else if(active && current!=TranslationEngine.State.READY)heroSubtitle.setText("正在本机加载 Bergamot…");
+            else if(!active)heroSubtitle.setText("已备好离线模型，翻译内容留在本机。");
+        }
+        if(bergamot && !available && !active) action.setText("查看所需语言包");
         action.setContentDescription(action.getText() + (granted ? "" : "，需要开启无障碍服务"));
-        sourceValue.setText(online ? "自动识别  ›" : SettingsStore.name(source) + "  ›");
-        targetValue.setText(SettingsStore.name(target) + "  ›");
-        modeValue.setText(online ? "在线  ›" : "离线  ›");
+        highlight(modes,mode());
+        modeValue.setText(switch(mode()){
+            case 1 -> "优先使用 MyMemory，失败时尝试已下载的语言包或备用服务。";
+            case 3 -> BergamotPacks.route(source,target).size()==2 ? "离线翻译 · 经英语中转" : "离线翻译 · 只下载所选方向的语言包";
+            case 2 -> "ML Kit 在本机翻译，首次使用需要下载语言包。";
+            default -> "按可用性选用在线服务或本机语言包。";
+        });
+        int ocr=!SettingsStore.ocr(this)?0:prefs.getBoolean(SettingsStore.PADDLE,false)?3:prefs.getBoolean(SettingsStore.ENGLISH_OCR,false)?2:1;
+        highlight(ocrModes,ocr);
+        ocrNote.setText(switch(ocr){
+            case 3 -> "zh".equals(source)||"en".equals(source)?"中英文图片用 PaddleOCR，无结果时改用 ML Kit。":"当前识字语言使用 ML Kit。PaddleOCR 支持中英文。";
+            case 1 -> "图片识字支持中、日、韩及拉丁文字。";
+            case 2 -> "en".equals(source) ? "英文图片用 Tesseract 识别，无结果时改用 ML Kit。" :
+                    "Tesseract 仅用于英文图片。当前使用 ML Kit，可在语言页切换识字语言。";
+            default -> "仅使用无障碍服务读取页面文字，不识别图片。";
+        });
+        String info=SettingsStore.name(target)+(model==TranslationEngine.State.READY?" · 离线就绪":
+                model==TranslationEngine.State.DOWNLOADING?" · 下载中":!online?" · 待下载":"")+"  ›";
+        if(bergamot)info=SettingsStore.name(target)+(available?" · 离线就绪":" · 待下载")+"  ›";
+        languageEntry.setText(info);
+        packEntry.setText(info);
+        if(currentPage==languagePage && languagePage!=null) refreshLanguages();
         fontValue.setText(getString(R.string.font_scale_value, SettingsStore.fontScale(this)));
-        azureGroup.setVisibility(online ? View.VISIBLE : View.GONE);
+        azureGroup.setVisibility(mode()==0 ? View.VISIBLE : View.GONE);
         azureValue.setText(prefs.contains(SettingsStore.AZURE_KEY)
                 && !prefs.getString(SettingsStore.AZURE_KEY, "").isEmpty() ? "已配置  ›" : "可选配置  ›");
         baiduValue.setText(!prefs.getString(SettingsStore.BAIDU_APP_ID, "").isEmpty()
                 && !prefs.getString(SettingsStore.BAIDU_KEY, "").isEmpty() ? "已配置  ›" : "可选配置  ›");
         compareValue.setText(SettingsStore.compare(this) ? "开启" : "关闭");
         ballValue.setText(SettingsStore.ball(this) ? "显示" : "隐藏");
-        modelValue.setText(switch (model) {
-            case IDLE -> "准备模型  ›";
-            case DOWNLOADING -> "正在准备";
-            case READY -> "已就绪";
-            case ERROR -> modelErrorLabel(engine.modelError(source, target)) + "  ›";
-        });
-        modelValue.setContentDescription(modelValue.getText());
     }
 
     private static String modelErrorLabel(int code) {
@@ -578,6 +715,9 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     }
 
     private void toggleReading() {
+        if(mode()==3 && !SettingsStore.active(this) && !packs().complete(SettingsStore.source(this),SettingsStore.target(this))){
+            openLanguages(2);return;
+        }
         boolean granted = SettingsStore.granted(this);
         boolean firstOnline = SettingsStore.firstActivation(this) && SettingsStore.online(this);
         if (!granted || firstOnline) {
@@ -606,34 +746,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     }
 
     private void prepareActive(boolean force) {
-        engine.prepare(SettingsStore.source(this), SettingsStore.target(this), SettingsStore.online(this), force);
-        sync();
-    }
-
-    private void chooseTranslationMode() {
-        boolean online = SettingsStore.online(this);
-        new AlertDialog.Builder(this)
-                .setTitle("翻译方式")
-                .setSingleChoiceItems(new String[]{"离线 · 设备端模型", "在线 · 自动识别"}, online ? 1 : 0,
-                        (dialog, index) -> {
-                            dialog.dismiss();
-                            if (index == 1 && !online) {
-                                new AlertDialog.Builder(this)
-                                        .setTitle("启用在线翻译")
-                                        .setMessage("在线翻译会把待译文字发给翻译服务。已配置的微软翻译优先使用，其次是已配置的百度英译中、设备端模型和可用的在线备用服务。截图和图片在本机识字。")
-                                        .setNegativeButton("取消", null)
-                                        .setPositiveButton("启用在线", (prompt, button) -> changeMode(true))
-                                        .show();
-                            } else if (index == 0 && online) {
-                                changeMode(false);
-                            }
-                        })
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void changeMode(boolean online) {
-        prefs.edit().putBoolean(SettingsStore.ONLINE, online).apply();
-        if (SettingsStore.active(this)) prepareActive(true);
+        engine.prepare(this,SettingsStore.source(this), SettingsStore.target(this), SettingsStore.online(this), force);
         sync();
     }
 
@@ -735,34 +848,265 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         sync();
     }
 
-    private void chooseLanguage(boolean source) {
-        String current = source ? SettingsStore.source(this) : SettingsStore.target(this);
-        String other = source ? SettingsStore.target(this) : SettingsStore.source(this);
-        int checked = -1;
-        String[] names = new String[SettingsStore.CODES.length];
-        for (int index = 0; index < SettingsStore.CODES.length; index++) {
-            String code = SettingsStore.CODES[index];
-            if (code.equals(current)) checked = index;
-            names[index] = SettingsStore.name(code);
-        }
-        new AlertDialog.Builder(this)
-                .setTitle(source ? "原文语言" : "译文语言")
-                .setSingleChoiceItems(names, checked, (dialog, index) -> {
-                    String value = SettingsStore.CODES[index];
-                    SharedPreferences.Editor edit = prefs.edit();
-                    edit.putString(source ? SettingsStore.SOURCE : SettingsStore.TARGET, value);
-                    if (value.equals(other)) {
-                        edit.putString(source ? SettingsStore.TARGET : SettingsStore.SOURCE, current);
-                    }
-                    edit.apply();
-                    dialog.dismiss();
-                    if (SettingsStore.active(this)) prepareActive(true);
-                    engine.checkOfflineModels(SettingsStore.source(this), SettingsStore.target(this));
-                    sync();
-                })
-                .setNegativeButton("取消", null).show();
+    private LinearLayout languagePage;
+    private final TextView[] languageTabs=new TextView[3];
+    private TextView packInfo, pairDownload;
+    private EditText search;
+    private int languageTab;
+    private boolean checking, listFailed;
+    private android.widget.ListView languages;
+    private final java.util.ArrayList<String> filtered=new java.util.ArrayList<>();
+    private void chooseLanguage(boolean source){openLanguages(source?0:1);}
+    private void openLanguages(int tab){
+        if(currentPage!=languagePage) returnPage=currentPage;
+        languageTab=tab;
+        viewingBergamot=mode()==3;
+        languagePage=column();
+        languagePage.setBackgroundColor(PAPER);
+        languagePage.setPadding(dp(16),dp(10),dp(16),dp(6));
+        LinearLayout h=header("语言与语言包",this::closeLanguages);
+        TextView swap=button("⇄",()->setLanguages(SettingsStore.target(this),SettingsStore.source(this)));
+        swap.setTextSize(21);
+        swap.setContentDescription("交换原文和译文语言");
+        h.addView(swap);
+        insert(languagePage,h,0);
+        LinearLayout tabs=segments(languageTabs,new String[]{"原文","译文","语言包"},i->{
+            languageTab=i;
+            refreshLanguages();
+            languages.setSelection(0);
+        });
+        tabs.setBackground(shape(WHITE,18,LINE));
+        insert(languagePage,tabs,14);
+        packStrip=segments(packTabs,new String[]{"ML Kit","Bergamot"},index->{
+            viewingBergamot=index==1;
+            refreshLanguages();
+            languages.setSelection(0);
+        });
+        insert(languagePage,packStrip,4);
+        search=new EditText(this);
+        search.setSingleLine(true);
+        search.setHint("搜索中文名、当地名称或代码");
+        search.setTextColor(INK);
+        search.setHintTextColor(MUTED);
+        search.setTextSize(14);
+        search.setBackground(shape(WHITE,14,LINE));
+        search.setPadding(dp(14),dp(9),dp(14),dp(9));
+        search.setMinimumHeight(dp(48));
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        insert(languagePage,search,10);
+        packInfo=label("",12,MUTED,false);
+        packInfo.setPadding(dp(3),dp(8),dp(3),dp(8));
+        insert(languagePage,packInfo,0);
+        languages=new android.widget.ListView(this);
+        languages.setDivider(new android.graphics.drawable.ColorDrawable(LINE));
+        languages.setDividerHeight(1);
+        languages.setVerticalScrollBarEnabled(false);
+        languages.setAdapter(new LanguageRows());
+        languages.setOnItemClickListener((parent,row,pos,id)->selectLanguage(filtered.get(pos)));
+        languagePage.addView(languages,new LinearLayout.LayoutParams(-1,0,1));
+        pairDownload=button("",()->{
+            if(mode()==3 && languageTab!=2){
+                languageTab=2;viewingBergamot=true;search.setText("");refreshLanguages();return;
+            }
+            if(showingDirections()){
+                for(String p:BergamotPacks.route(SettingsStore.source(this),SettingsStore.target(this)))
+                    if(!packs().ready(p))changeDirection(p);
+                return;
+            }
+            if(listFailed){checkPacks();return;}
+            engine.prepareOfflineModels(SettingsStore.source(this),SettingsStore.target(this),true);
+            refreshLanguages();
+        });
+        insert(languagePage,pairDownload,6);
+        search.addTextChangedListener(new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable text){refreshLanguages();languages.setSelection(0);}
+        });
+        show(languagePage);
+        languages.requestFocus();
+        checkPacks();
     }
+    private void checkPacks(){
+        checking=true;
+        listFailed=false;
+        refreshLanguages();
+        engine.listPacks(ok->{
+            if(isDestroyed()) return;
+            checking=false;
+            listFailed=!ok;
+            if(currentPage==languagePage) refreshLanguages();
+        });
+    }
+    private void closeLanguages(){
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(search.getWindowToken(),0);
+        show(returnPage);
+    }
+    private void setLanguages(String from,String to){
+        if(engine.deleting(from)||engine.deleting(to)){toast("正在删除语言包，请稍后再试");return;}
+        prefs.edit().putString(SettingsStore.SOURCE,from).putString(SettingsStore.TARGET,to).apply();
+        if(SettingsStore.active(this)) prepareActive(true);
+        engine.checkOfflineModels(from,to);
+        sync();
+    }
+    private final TextView[] packTabs=new TextView[2];
+    private View packStrip;
+    private boolean viewingBergamot;
+    private boolean showingDirections(){return languageTab==2 && viewingBergamot;}
+    private BergamotPacks packs(){return BergamotPacks.get(this);}
+    private String directionName(String pair){
+        return SettingsStore.name(pair.substring(0,2))+" → "+SettingsStore.name(pair.substring(2));
+    }
+    private void changeDirection(String pair){
+        if(packs().busy(pair))return;
+        boolean remove=packs().ready(pair);
+        if(remove && mode()==3 && BergamotPacks.route(SettingsStore.source(this),SettingsStore.target(this)).contains(pair)){
+            toast("当前翻译需要此模型，请先切换语言或引擎");return;
+        }
+        Runnable change=()->packs().change(pair,remove);
+        if(remove)new AlertDialog.Builder(this).setTitle("删除 "+directionName(pair)+"？")
+                .setMessage("经英语中转时也可能用到这个包。")
+                .setPositiveButton("删除",(d,i)->change.run()).setNegativeButton("取消",null).show();
+        else change.run();
+    }
+    private final BergamotPacks.Listener packListener=this::packChanged;
+    private void packChanged(boolean progressOnly){
+        if(isDestroyed())return;
+        if(progressOnly){
+            if(currentPage==languagePage && showingDirections())
+                ((LanguageRows)languages.getAdapter()).notifyDataSetChanged();
+            return;
+        }
+        if(mode()==3 && SettingsStore.active(this) && engine.bergamotState()==TranslationEngine.State.IDLE
+                && packs().complete(SettingsStore.source(this),SettingsStore.target(this)))
+            prepareActive(false);
+        sync();
+    }
+    private void refreshDirections(String from,String to,String query){
+        java.util.List<String> route=BergamotPacks.route(from,to);
+        for(String p:packs().pairs())if(LanguageCatalog.matches(p.substring(0,2),query)
+                ||LanguageCatalog.matches(p.substring(2),query))filtered.add(p);
+        filtered.sort(java.util.Comparator.comparingInt(p->route.contains(p)?0:packs().ready(p)?1:2));
+        packInfo.setText(filtered.isEmpty()?"没有匹配的方向":route.isEmpty()?"支持中、英、日、韩、法、德、西语":
+                route.size()==2?"经英语中转，需要两个方向的语言包":"只下载要用的方向，下载后可离线翻译");
+        ((LanguageRows)languages.getAdapter()).notifyDataSetChanged();
+        long missing=0;
+        boolean busy=false,failed=false;
+        for(String p:route){
+            if(!packs().ready(p))missing+=packs().size(p);
+            busy|=packs().busy(p);
+            failed|=packs().error(p);
+        }
+        pairDownload.setText(route.isEmpty()?"当前语言暂不支持 Bergamot":busy?"正在下载并校验…":
+                missing==0?"当前方向已就绪":failed?"下载失败 · 点此重试":"下载当前所需语言包 · "+mb(missing));
+        pairDownload.setEnabled(missing>0&&!busy);
+    }
+    private String mb(long bytes){return String.format(java.util.Locale.ROOT,"%.1f MB",bytes/1000000.0);}
 
+    private void selectLanguage(String code){
+        if(showingDirections()){changeDirection(code);return;}
+        String from=SettingsStore.source(this),to=SettingsStore.target(this);
+        if(engine.deleting(code)) return;
+        if(languageTab!=2){
+            if(languageTab==0) setLanguages(code,code.equals(to)?from:to);
+            else setLanguages(code.equals(from)?to:from,code);
+            closeLanguages();
+            return;
+        }
+        if(checking||listFailed) return;
+        if(engine.modelState(code)!=TranslationEngine.State.READY){
+            engine.downloadModel(code,true);
+        } else if(LanguageCatalog.removable(code,from,to)){
+            new AlertDialog.Builder(this).setTitle("删除"+SettingsStore.name(code)+"语言包？")
+                    .setMessage("删除后可重新下载。")
+                    .setNegativeButton("取消",null).setPositiveButton("删除",(d,i)->
+                        engine.removePack(this,code,ok->{if(!isDestroyed()) toast(ok?"已删除":"删除失败，请重试");})).show();
+        } else toast("en".equals(code)?"英语由翻译引擎提供，无需下载":"当前选择的语言包受保护，请先切换语言");
+    }
+    private void refreshLanguages(){
+        String from=SettingsStore.source(this),to=SettingsStore.target(this);
+        highlight(languageTabs,languageTab);
+        languageTabs[0].setText("原文\n"+SettingsStore.name(from));
+        languageTabs[1].setText("译文\n"+SettingsStore.name(to));
+        String q=search.getText().toString();
+        packStrip.setVisibility(languageTab==2?View.VISIBLE:View.GONE);
+        highlight(packTabs,viewingBergamot?1:0);
+        filtered.clear();
+        if(showingDirections()){refreshDirections(from,to,q);return;}
+        int installed=0;
+        for(String c:SettingsStore.CODES){
+            if(engine.modelState(c)==TranslationEngine.State.READY && !"en".equals(c)) installed++;
+            if(mode()==3 && languageTab!=2 && !java.util.Arrays.asList(BergamotPacks.LANGUAGES).contains(c)) continue;
+            if(LanguageCatalog.matches(c,q)) filtered.add(c);
+        }
+        filtered.sort(java.util.Comparator.comparingInt(c->c.equals(from)?0:c.equals(to)?1:
+                engine.modelState(c)==TranslationEngine.State.READY?2:3));
+        String hint=languageTab==2?"ML Kit  ·  已下载 "+installed+" 个语言包，英语无需下载":
+                languageTab==0 && online()?"在线自动识别原文。这里选择图片识字和离线翻译的原文语言。":
+                languageTab==0?"选择离线原文和图片识字语言":"选择要显示的译文语言";
+        packInfo.setText(filtered.isEmpty()?"没有匹配的语言":checking?"正在检查本机语言包…":listFailed?"暂时无法查询已下载的语言包":hint);
+        ((LanguageRows)languages.getAdapter()).notifyDataSetChanged();
+        if(mode()==3 && languageTab!=2){
+            pairDownload.setEnabled(true);
+            pairDownload.setText("查看 Bergamot 语言包");
+            return;
+        }
+        TranslationEngine.State state=engine.stateFor(from,to,false);
+        pairDownload.setText(listFailed?"重新查询语言包":checking?"查询中…":switch(state){
+            case READY -> "当前语言可离线翻译";
+            case DOWNLOADING -> "正在下载当前语言包…";
+            case ERROR -> modelErrorLabel(engine.modelError(from,to))+" · 重试";
+            default -> "下载当前语言所需的包";
+        });
+        pairDownload.setEnabled(!checking && (listFailed || state==TranslationEngine.State.IDLE || state==TranslationEngine.State.ERROR));
+    }
+    private final class LanguageRows extends android.widget.BaseAdapter {
+        public int getCount(){return filtered.size();}
+        public String getItem(int i){return filtered.get(i);}
+        public long getItemId(int i){return i;}
+        public View getView(int i, View old,android.view.ViewGroup parent){
+            String code=getItem(i);
+            String from=SettingsStore.source(MainActivity.this),to=SettingsStore.target(MainActivity.this);
+            LinearLayout box=old==null?row():(LinearLayout)old;
+            if(old==null){
+                box.setGravity(Gravity.CENTER_VERTICAL);
+                box.setPadding(dp(3),dp(11),dp(3),dp(11));
+                TextView tag=label("",13,GREEN,true);
+                tag.setGravity(Gravity.CENTER);
+                tag.setBackground(shape(0xff203d3d,12,0));
+                box.addView(tag,new LinearLayout.LayoutParams(dp(42),dp(42)));
+                LinearLayout names=column();
+                names.setPadding(dp(12),0,dp(6),0);
+                names.addView(label("",16,INK,true));
+                insert(names,label("",12,MUTED,false),3);
+                box.addView(names,new LinearLayout.LayoutParams(0,-2,1));
+                box.addView(label("",13,GREEN,true));
+            }
+            ((TextView)box.getChildAt(0)).setText(code.toUpperCase(java.util.Locale.ROOT));
+            LinearLayout names=(LinearLayout)box.getChildAt(1);
+            ((TextView)names.getChildAt(0)).setText(SettingsStore.name(code));
+            ((TextView)names.getChildAt(1)).setText(LanguageCatalog.nativeName(code));
+            TextView action=(TextView)box.getChildAt(2);
+            if(showingDirections()){
+                ((TextView)box.getChildAt(0)).setText(code.substring(0,2).toUpperCase(java.util.Locale.ROOT));
+                ((TextView)names.getChildAt(0)).setText(directionName(code));
+                ((TextView)names.getChildAt(1)).setText(mb(packs().size(code)));
+                boolean inUse=mode()==3 && packs().ready(code) && BergamotPacks.route(from,to).contains(code);
+                action.setText(inUse?"已选用":packs().status(code));
+                return box;
+            }
+            boolean selected=code.equals(languageTab==0?from:to);
+            action.setText(languageTab!=2?(selected?"已选":""):engine.deleting(code)?"删除中":checking||listFailed?"…":
+                    switch(engine.modelState(code)){
+                        case READY -> "en".equals(code)?"内置":LanguageCatalog.removable(code,from,to)?"已下载 · 删除":"已下载";
+                        case DOWNLOADING -> "下载中";
+                        case ERROR -> "失败 · 重试";
+                        default -> "↓  下载";
+                    });
+            return box;
+        }
+    }
     private void addTile() {
         if (Build.VERSION.SDK_INT < 33) return;
         getSystemService(StatusBarManager.class).requestAddTileService(
@@ -803,7 +1147,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     private void styleTab(TextView tab, boolean selected) {
         tab.setSelected(selected);
         tab.setTextColor(selected ? INK : MUTED);
-        tab.setBackground(ripple(selected ? WHITE : 0xffedf0e8, 8, Color.TRANSPARENT));
+        tab.setBackground(ripple(selected ? WHITE : 0xff102026, 8, Color.TRANSPARENT));
     }
 
     private TextView setting(LinearLayout box, String title, boolean line, Runnable open) {
@@ -812,10 +1156,12 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
         field.setPadding(dp(15), 0, dp(14), 0);
         field.addView(label(title, 15, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
         TextView value = label("", 12, MUTED, true);
+        value.setMaxWidth(dp(145));
         field.addView(value);
         field.setBackground(ripple(Color.TRANSPARENT, 15, Color.TRANSPARENT));
         field.setOnClickListener(view -> open.run());
-        box.addView(field, new LinearLayout.LayoutParams(-1, dp(51)));
+        field.setMinimumHeight(dp(55));
+        box.addView(field, new LinearLayout.LayoutParams(-1, -2));
         if (line) divider(box);
         return value;
     }
@@ -855,7 +1201,7 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
     }
 
     private RippleDrawable ripple(int fill, int radius, int stroke) {
-        return new RippleDrawable(ColorStateList.valueOf(0x24224637), shape(fill, radius, stroke),
+        return new RippleDrawable(ColorStateList.valueOf(0x3387e3c2), shape(fill, radius, stroke),
                 shape(Color.WHITE, radius, Color.TRANSPARENT));
     }
 
@@ -881,38 +1227,18 @@ public final class MainActivity extends Activity implements TranslationEngine.Li
 
     private final class Mark extends View {
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final boolean large;
-
-        Mark(boolean large) {
+        Mark() {
             super(MainActivity.this);
-            this.large = large;
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
             int save = canvas.save();
             canvas.translate(getWidth() / 2f, getHeight() / 2f);
-            float unit = Math.min(getWidth(), getHeight()) / (large ? 140f : 41f);
+            float unit = Math.min(getWidth(), getHeight()) / 41f;
             canvas.scale(unit, unit);
             pen.setStrokeCap(Paint.Cap.ROUND);
-            if (large) {
-                pen.setStyle(Paint.Style.STROKE);
-                pen.setStrokeWidth(1f);
-                pen.setColor(0xff426a59);
-                for (int radius = 22; radius <= 68; radius += 15) canvas.drawCircle(12, -4, radius, pen);
-                canvas.drawLine(-48, -4, 73, -4, pen);
-                canvas.drawLine(12, -65, 12, 58, pen);
-                canvas.translate(12, -4);
-                brackets(canvas, LIME, 17, 2, 7);
-                pen.setStyle(Paint.Style.FILL);
-                pen.setColor(LIME);
-                canvas.drawCircle(-37, 0, 2.5f, pen);
-                canvas.drawCircle(0, 52, 2f, pen);
-                canvas.drawCircle(36, -36, 2.5f, pen);
-            } else {
-                brackets(canvas, getWidth() < dp(35) ? GREEN : LIME, 9f, 1.75f, 4.2f);
-            }
+            brackets(canvas, getWidth() < dp(35) ? GREEN : LIME, 9f, 1.75f, 4.2f);
             canvas.restoreToCount(save);
         }
 

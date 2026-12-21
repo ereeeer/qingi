@@ -22,15 +22,23 @@ public final class ScreenShareService extends Service {
     static Runnable stateChanged, motionDetected, referenceRequested;
     static long shareGeneration;
     private static java.util.function.Consumer<Reference> referencePublished;
-    static void publishReference(Reference next) {
+    static boolean publishReference(Reference next) {
+        if (next == null) return false;
+        Reference old = reference;
+        if (sameWindow(old, next) && old.at >= next.at) return false;
         reference = next;
-        if (next != null && referencePublished != null) referencePublished.accept(next);
+        if (referencePublished != null) referencePublished.accept(next);
+        return true;
     }
     interface FlowListener { void step(int epoch, int window, long from, long to, float dy); }
     static FlowListener flowListener;
     record Reference(int epoch, int window, int width, int height, long at,
                      int left, int top, int right, int bottom, byte[] pixels) {}
     static volatile Reference reference;
+    private static volatile long sourceFence;
+    static void clearReference() { reference = null; sourceFence++; }
+    private final ShareBootstrap.FrameHistory history = new ShareBootstrap.FrameHistory();
+    private long sampledFence = -1;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private HandlerThread thread;
@@ -54,7 +62,7 @@ public final class ScreenShareService extends Service {
         @Override public void onStop() { stopSelf(); }
         @Override public void onCapturedContentVisibilityChanged(boolean visible) {
             sourceVisible = visible;
-            if (!visible) { previous = null; calibrated = null; verifiedAt = 0; }
+            if (!visible) resetSamples();
         }
         @Override public void onCapturedContentResize(int width, int height) {
             if (!closed && display != null && width > 0 && height > 0) {
@@ -114,6 +122,7 @@ public final class ScreenShareService extends Service {
     }
 
     private void resize(int width,int height) {
+        if (rawWidth != width || rawHeight != height) resetSamples();
         rawWidth = width; rawHeight = height;
         int w = FrameSampling.rasterSize(width,height), h = FrameSampling.rasterSize(height,width);
         if (reader != null && reader.getWidth()==w && reader.getHeight()==h) return;
@@ -129,11 +138,23 @@ public final class ScreenShareService extends Service {
         if(old!=null) old.close();
     }
 
+    private void resetSamples() {
+        history.clear();
+        previous = null;
+        previousReference = calibrated = null;
+        previousAt = verifiedAt = 0;
+    }
+
     private void readFrame(ImageReader source) {
         if (closed || source!=reader) return;
         try(Image image=source.acquireLatestImage()) {
             long now=SystemClock.uptimeMillis();
             if(image==null || !sourceVisible || now-lastFrame < (now < fastUntil ? 14 : 28)) return;
+            long fence = sourceFence;
+            if (sampledFence != fence) {
+                resetSamples();
+                sampledFence = fence;
+            }
             Image.Plane plane=image.getPlanes()[0]; ByteBuffer data=plane.getBuffer();
             int w=image.getWidth(), h=image.getHeight(), step=plane.getPixelStride(), stride=plane.getRowStride();
             byte[] sample=new byte[ContinuousMotion.WIDTH*ContinuousMotion.HEIGHT];
@@ -146,6 +167,8 @@ public final class ScreenShareService extends Service {
             long elapsed = SystemClock.elapsedRealtimeNanos();
             long stamp = VisualTrail.captureTime(image.getTimestamp(), elapsed, System.nanoTime());
             boolean timed = stamp != 0;
+            if (fence != sourceFence) return;
+            history.add(stamp, fence, sample);
             Reference ref = reference;
             DiagnosticsRecorder diag = DiagnosticsRecorder.INSTANCE;
             if (ref == null || rawWidth != ref.width || rawHeight != ref.height || !timed) {
@@ -155,7 +178,8 @@ public final class ScreenShareService extends Service {
                         : DiagnosticsRecorder.RenderIssue.FLOW_FRAME_SIZE_MISMATCH, 1);
             } else if (ScrollFollow.current(ref.at, elapsed, 350) && calibrated != ref) {
                 // Source identity still needs BOTH the broad and the local fingerprint.
-                if (!calibrate(ref, sample, elapsed))
+                if (!ShareBootstrap.bufferCompatible(ref.at, stamp, elapsed)
+                        || !calibrate(ref, sample, stamp, elapsed))
                     diag.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_FINGERPRINT_MISMATCH, 1);
             }
             if (!sameWindow(calibrated, ref) || !ScrollFollow.current(verifiedAt, elapsed, 15_000))
@@ -182,7 +206,7 @@ public final class ScreenShareService extends Service {
                 int rows = motion.rows();
                 float dy = rows * (float) rawHeight / ContinuousMotion.HEIGHT;
                 main.post(() -> {
-                    if (closed || SystemClock.uptimeMillis()-now >= 70) return;
+                    if (closed || sourceFence != fence || SystemClock.uptimeMillis()-now >= 70) return;
                     if (verified && sameWindow(reference, ref) && flowListener != null) {
                         flowListener.step(ref.epoch, ref.window, prior, stamp, dy);
                     } else if (rows != 0 && motionDetected != null) {
@@ -206,29 +230,39 @@ public final class ScreenShareService extends Service {
 
     private void matchBufferedReference(Reference next) {
         long now = SystemClock.elapsedRealtimeNanos();
-        if (closed || !sourceVisible || next != reference || calibrated == next || previous == null
-                || rawWidth != next.width || rawHeight != next.height
-                || !ShareBootstrap.bufferCompatible(next.at, previousAt, now)) return;
-        if (calibrate(next, previous, now)) {
-            // The preceding capture really matched. Do not synthesize a step:
-            // the first scroll displacement still needs a second captured frame.
-            previousReference = next;
+        long fence = sourceFence;
+        if (closed || !sourceVisible || next != reference || calibrated == next || sampledFence != fence
+                || rawWidth != next.width || rawHeight != next.height) return;
+        // Older frames must pass BOTH exact fingerprint tests. A matched
+        // historical frame alone must never seed a displacement to "now".
+        byte[] match = history.nearestMatch(next.at, now, fence, frame -> exactSource(next, frame));
+        if (match != null && fence == sourceFence && next == reference) {
+            acceptReference(next, now);
+            previousReference = match == previous ? next : null;
             DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_BOOTSTRAP_BUFFER_MATCH, 1);
         }
     }
 
-    private boolean calibrate(Reference ref, byte[] frame, long now) {
-        if (!ContinuousMotion.sameSource(ref.pixels, frame)
-                || !ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom)) {
-            if (!ScrollFollow.current(ref.at, now, 100)
+    private static boolean exactSource(Reference ref, byte[] frame) {
+        return ContinuousMotion.sameSource(ref.pixels, frame)
+                && ContinuousMotion.sameSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom);
+    }
+
+    private boolean calibrate(Reference ref, byte[] frame, long stamp, long now) {
+        if (!exactSource(ref, frame)) {
+            if (Math.abs(ref.at - stamp) > 100_000_000L
                     || !ContinuousMotion.shiftedSource(ref.pixels, frame, ref.left, ref.top, ref.right, ref.bottom))
                 return false;
             DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_SHIFT_MATCH, 1);
         }
+        acceptReference(ref, now);
+        return true;
+    }
+
+    private void acceptReference(Reference ref, long now) {
         calibrated = ref;
         verifiedAt = now;
         DiagnosticsRecorder.INSTANCE.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_SOURCE_VERIFIED, 1);
-        return true;
     }
 
     private static boolean sameWindow(Reference a, Reference b) {
@@ -238,13 +272,13 @@ public final class ScreenShareService extends Service {
 
     private static void notifyState() { if(stateChanged!=null) stateChanged.run(); }
     @Override public void onDestroy() {
-        closed=true;active=false;shareGeneration++;reference=null;
+        closed=true;active=false;shareGeneration++;clearReference();
         if (referencePublished == bufferedCheck) referencePublished = null;
         notifyState();
         if(worker!=null) worker.post(() -> {
             if(display!=null) display.release();
             if(reader!=null) reader.close();
-            previous=null;
+            resetSamples();
             if(projection!=null) { projection.unregisterCallback(callback); projection.stop(); }
             optical.close();
             thread.quitSafely();

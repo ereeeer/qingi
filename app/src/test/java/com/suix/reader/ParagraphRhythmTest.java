@@ -55,6 +55,9 @@ public class ParagraphRhythmTest {
         assertEquals(0, ParagraphRhythm.easedShift(8, 0, 12));
         assertEquals(6, ParagraphRhythm.easedShift(0, 6, 12));
         assertEquals(-4, ParagraphRhythm.easedShift(0, -30, 4));
+        assertEquals(0, ParagraphRhythm.weldedOffset(true, 18, 12, 8));
+        assertEquals(8, ParagraphRhythm.weldedOffset(false, 0, 8, 12));
+        assertEquals(0, ParagraphRhythm.weldedOffset(false, 6, ParagraphRhythm.SEPARATE, 12));
     }
 
     @Test public void collapsesEmbeddedBlankLinesWithoutChangingSingleBreaks() {

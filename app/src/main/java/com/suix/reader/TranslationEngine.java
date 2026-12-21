@@ -94,6 +94,7 @@ final class TranslationEngine {
         long started, retryAt;
     }
     private final Map<String, Future<?>> onlineRequests = new HashMap<>();
+    private final Map<String, Translator> fallbackTranslators = new HashMap<>();
     private volatile String azureKey = "";
     private String credentialVersion = "";
     private volatile String azureRegion = "";
@@ -108,6 +109,19 @@ final class TranslationEngine {
     private boolean online;
     private int consecutiveFailures;
     private Translator translator;
+    private BergamotRunner runner;
+    private boolean bergamot;
+    State bergamotState(){return bergamot ? state : State.IDLE;}
+    void closeBergamot(){
+        if(!bergamot)return;
+        if(runner!=null)runner.close();
+        runner=null;
+        generation++;
+        working.clear();
+        discardPending();
+        aheadWorking=null;
+        state=State.IDLE;
+    }
     private String source = "";
     private String onlineSourceHint = "";
     private String target = "";
@@ -142,7 +156,50 @@ final class TranslationEngine {
         return sourceState == State.READY && targetState == State.READY ? State.READY : State.IDLE;
     }
 
-    private State modelState(String code) {
+    private boolean memoryFirst;
+    private final Set<String> deleting = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private int revision;
+
+    boolean deleting(String code) { return deleting.contains(code); }
+
+    void listPacks(java.util.function.Consumer<Boolean> result) {
+        int snapshot = revision;
+        RemoteModelManager.getInstance().getDownloadedModels(TranslateRemoteModel.class)
+                .addOnCompleteListener(task -> {
+                    if (task.isSuccessful() && revision == snapshot) {
+                        for (TranslateRemoteModel model : task.getResult()) {
+                            String language = model.getLanguage();
+                            if (!deleting(language)) availableModels.add(language);
+                        }
+                        refreshOfflineState();
+                        changed();
+                    }
+                    result.accept(task.isSuccessful());
+                });
+    }
+
+    void removePack(Context context, String code, java.util.function.Consumer<Boolean> result) {
+        if (!LanguageCatalog.removable(code, SettingsStore.source(context), SettingsStore.target(context))
+                || modelState(code) != State.READY || !deleting.add(code)) return;
+        revision++;
+        changed();
+        RemoteModelManager.getInstance().deleteDownloadedModel(new TranslateRemoteModel.Builder(code).build())
+                .addOnCompleteListener(task -> {
+                    revision++;
+                    if (task.isSuccessful()) {
+                        availableModels.remove(code);
+                        modelDownloads.remove(code);
+                        missingModelRetry.remove(code);
+                        closeFallbackTranslators();
+                    }
+                    deleting.remove(code);
+                    refreshOfflineState();
+                    changed();
+                    result.accept(task.isSuccessful());
+                });
+    }
+
+    State modelState(String code) {
         if ("en".equals(code) || availableModels.contains(code)) return State.READY;
         ModelDownload item = modelDownloads.get(code);
         return item == null ? State.IDLE : item.state;
@@ -168,10 +225,11 @@ final class TranslationEngine {
         if (!validPair(from, to)) return;
         for (String code : new String[]{from, to}) {
             if (modelState(code) != State.IDLE || !modelChecks.add(code)) continue;
+            int snapshot = revision;
             RemoteModelManager.getInstance().isModelDownloaded(new TranslateRemoteModel.Builder(code).build())
                     .addOnCompleteListener(task -> {
                         modelChecks.remove(code);
-                        if (task.isSuccessful() && Boolean.TRUE.equals(task.getResult()) && availableModels.add(code)) {
+                        if (snapshot == revision && !deleting(code) && task.isSuccessful() && Boolean.TRUE.equals(task.getResult()) && availableModels.add(code)) {
                             refreshOfflineState();
                             if (!online) drain();
                             changed();
@@ -186,7 +244,8 @@ final class TranslationEngine {
         downloadModel(to, forceRetry);
     }
 
-    private void downloadModel(String code, boolean forceRetry) {
+    void downloadModel(String code, boolean forceRetry) {
+        if (deleting(code)) return;
         if (modelState(code) == State.READY) return;
         ModelDownload item = modelDownloads.computeIfAbsent(code, ignored -> new ModelDownload());
         long now = SystemClock.uptimeMillis();
@@ -245,7 +304,7 @@ final class TranslationEngine {
     }
 
     private void refreshOfflineState() {
-        if (online || source.isEmpty() || target.isEmpty()) return;
+        if (bergamot || online || source.isEmpty() || target.isEmpty()) return;
         state = offlineState(source, target);
         if (state != State.READY) return;
         if (translator == null) {
@@ -254,10 +313,13 @@ final class TranslationEngine {
         }
     }
 
-    void prepare(String from, String to, boolean useOnline, boolean forceRetry) {
+    void prepare(Context context,String from, String to, boolean useOnline, boolean forceRetry) {
+        boolean useBergamot = !useOnline && SettingsStore.prefs(context).getBoolean(SettingsStore.BERGAMOT,false);
         String selectedSource = useOnline ? "auto" : from;
-        if (!source.equals(selectedSource) || !target.equals(to) || online != useOnline
+        if (useBergamot!=bergamot || !source.equals(selectedSource) || !target.equals(to) || online != useOnline
                 || useOnline && !onlineSourceHint.equals(from)) {
+            closeBergamot();
+            bergamot=useBergamot;
             if (translator != null) translator.close();
             generation++;
             aheadWorking = null;
@@ -274,7 +336,25 @@ final class TranslationEngine {
             state = State.IDLE;
             if (useOnline) checkOfflineModels(from, to);
         }
-        if (online) {
+        if (bergamot) {
+            if(runner!=null || state==State.ERROR && !forceRetry)return;
+            if(!BergamotPacks.get(context).complete(from,to))return;
+            state=State.DOWNLOADING;
+            int request=generation;
+            runner=new BergamotRunner();
+            runner.start(context,BergamotPacks.route(from,to),()->{
+                if(request!=generation)return;
+                state=State.READY;
+                changed();
+                drain();
+            },()->{
+                if(request!=generation)return;
+                closeBergamot();
+                state=State.ERROR;
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.BERGAMOT_ERROR,1);
+                changed();
+            });
+        } else if (online) {
             if (state == State.READY || state == State.ERROR && !forceRetry && SystemClock.uptimeMillis() < retryAt) return;
             state = State.READY;
             changed();
@@ -284,13 +364,24 @@ final class TranslationEngine {
         }
     }
 
+    String cachedForDisplay(String from,String to,boolean useOnline,boolean useBergamot,String text){
+        if(!useOnline && useBergamot!=bergamot)return null;
+        return get(from,to,useOnline,text);
+    }
+
     String get(String from, String to, boolean useOnline, String text) {
-        return cache.get(key(from, to, useOnline, text));
+        return cache.get(!useOnline && bergamot ? bergamotKey(from,to,text) : key(from, to, useOnline, text));
     }
 
     void submit(Context context, String from, String to, boolean useOnline, Set<String> texts, List<String> upcoming) {
         if (useOnline) {
             android.content.SharedPreferences prefs = SettingsStore.prefs(context);
+            boolean preferMemory = prefs.getBoolean(SettingsStore.MEMORY_FIRST, false);
+            if (memoryFirst != preferMemory) {
+                memoryFirst = preferMemory;
+                stopOnline();
+                clearOnlineResults();
+            }
             String stored = prefs.getString(SettingsStore.AZURE_KEY, "");
             String region = prefs.getString(SettingsStore.AZURE_REGION, "");
             if (!stored.equals(credentialVersion) || !region.equals(azureRegion)) {
@@ -299,6 +390,7 @@ final class TranslationEngine {
                 azureKey = TranslationCredentials.key(context, SettingsStore.AZURE_KEY);
                 azureRegion = region;
                 azureRetryAt = 0;
+                clearOnlineResults();
             }
             String baiduStored = prefs.getString(SettingsStore.BAIDU_KEY, "");
             String appId = prefs.getString(SettingsStore.BAIDU_APP_ID, "");
@@ -308,14 +400,10 @@ final class TranslationEngine {
                 baidu = new BaiduTranslation.Credentials(appId,
                         TranslationCredentials.key(context, SettingsStore.BAIDU_KEY));
                 baiduRetryAt = 0;
-                failures.evictAll();
-                for (String cacheKey : cache.snapshot().keySet()) {
-                    if (cacheKey.startsWith("online/")) cache.remove(cacheKey);
-                }
-                prefetchedResults.evictAll();
+                clearOnlineResults();
             }
         }
-        prepare(from, to, useOnline, false);
+        prepare(context,from, to, useOnline, false);
         long lookupStarted = System.nanoTime();
         int total = 0;
         int hits = 0;
@@ -326,7 +414,7 @@ final class TranslationEngine {
             String cached = get(from, to, useOnline, text);
             if (cached != null) {
                 queued.remove(text);
-                if (prefetchedResults.remove(key(from, to, useOnline, text)) != null)
+                if (prefetchedResults.remove(bergamot ? bergamotKey(from,to,text) : key(from, to, useOnline, text)) != null)
                     DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.AHEAD_HIT, 1);
                 if (cached.equals(text)) unchanged++;
                 else hits++;
@@ -395,8 +483,29 @@ final class TranslationEngine {
         prefetch.clear();
     }
 
+    private void deferAzure(String credential, String region) {
+        if (!Thread.currentThread().isInterrupted()
+                && credential.equals(azureKey) && region.equals(azureRegion)) {
+            azureRetryAt = SystemClock.uptimeMillis() + 25_000;
+        }
+    }
+
+    private void clearOnlineResults() {
+        failures.evictAll(); // Failures are indexed by raw text.
+        removeOnlineEntries(cache);
+        removeOnlineEntries(prefetchedResults);
+        removeOnlineEntries(lateRetryUsed);
+    }
+
+    private static void removeOnlineEntries(LruCache<String, ?> entries) {
+        for (String id : entries.snapshot().keySet()) {
+            if (id.startsWith("online/")) entries.remove(id);
+        }
+    }
+
     void stopOnline() {
         discardPending();
+        closeFallbackTranslators();
         if (onlineRequests.isEmpty()) return;
         generation++;
         for (Future<?> request : onlineRequests.values()) request.cancel(true);
@@ -410,7 +519,40 @@ final class TranslationEngine {
                 target, !azureKey.isEmpty() || baidu.configured(), modelState(target) == State.READY);
     }
 
+    private static String bergamotKey(String from,String to,String text){
+        return "bergamot/"+from+"/"+to+"/"+text;
+    }
+
+    private void drainBergamot(){
+        if(state!=State.READY || runner==null || !working.isEmpty()) return;
+        boolean ahead=queued.isEmpty();
+        String text=ahead?peekAhead():queued.iterator().next();
+        if(text==null)return;
+        queued.remove(text);
+        if(ahead)aheadWorking=text;
+        working.add(text);
+        int request=generation;
+        String id=bergamotKey(source,target,text);
+        long start=System.nanoTime();
+        runner.translate(text,value->{
+            if(request!=generation)return;
+            working.remove(text);
+            aheadWorking=null;
+            boolean success=value!=null&&!value.trim().isEmpty();
+            DIAG.translation(DiagnosticsRecorder.Mode.OFFLINE,1,0,0,DiagnosticsRecorder.Engine.BERGAMOT,
+                    DiagnosticsRecorder.microsSince(start),success?DiagnosticsRecorder.Outcome.OK:
+                            DiagnosticsRecorder.Outcome.FAILED,false);
+            if(success){
+                cache.put(id,value);
+                if(ahead)noteAheadResult(text,id);
+            }else failures.put(text,SystemClock.uptimeMillis());
+            changed();
+            drain();
+        });
+    }
+
     private void drain() {
+        if(bergamot){drainBergamot();return;}
         if (online) {
             long wake = quotaWait();
             if (wake != 0 && !queued.isEmpty()) {
@@ -521,7 +663,8 @@ final class TranslationEngine {
         String requestKey = batch.get(0);
         Set<String> startedOnScreen = new java.util.HashSet<>();
         for (String text : batch) if (visibleRequests.contains(text)) startedOnScreen.add(text);
-        String credential = azureKey;
+        boolean preferMemory = memoryFirst;
+        String credential = preferMemory ? "" : azureKey;
         String region = azureRegion;
         BaiduTranslation.Credentials baiduConfig = baidu;
         DiagnosticsRecorder.Mode mode = diagnosticMode(true, credential);
@@ -552,20 +695,18 @@ final class TranslationEngine {
                 try {
                     return OnlineTranslation.awaitProvider(azure, AZURE_REQUEST_MS);
                 } catch (TimeoutException slow) {
+                    deferAzure(credential, region);
                     DIAG.providerDeadline(mode, DiagnosticsRecorder.Engine.AZURE, texts.size(), AZURE_REQUEST_MS);
                     throw new SocketTimeoutException("Translation deadline");
                 } catch (IOException | JSONException unavailable) {
-                    if (!Thread.currentThread().isInterrupted()
-                            && credential.equals(azureKey) && region.equals(azureRegion)) {
-                        azureRetryAt = SystemClock.uptimeMillis() + 25_000;
-                    }
+                    deferAzure(credential, region);
                     throw unavailable;
                 } finally {
                     if (azure != null) azure.cancel(true);
                 }
             } : null;
             OnlineTranslation.BatchResult translated = OnlineTranslation.routed(needsTranslation, primary,
-                    text -> backupChain(mode, baiduConfig, detected.get(text), to, text));
+                    text -> backupChain(mode, baiduConfig, detected.get(text), to, text, preferMemory));
             if (Thread.currentThread().isInterrupted()) return;
             values.putAll(translated.values());
             boolean rateLimited = translated.rateLimited();
@@ -698,16 +839,16 @@ final class TranslationEngine {
     }
 
     private String backupChain(DiagnosticsRecorder.Mode mode, BaiduTranslation.Credentials baiduConfig,
-                               String from, String to, String text)
+                               String from, String to, String text, boolean preferMemory)
             throws IOException, JSONException {
         if (Thread.currentThread().isInterrupted()) throw new IOException("Translation cancelled");
-        if (baiduConfig.configured() && BaiduTranslation.supports(from, to)
+        if (!preferMemory && baiduConfig.configured() && BaiduTranslation.supports(from, to)
                 && SystemClock.uptimeMillis() >= baiduRetryAt) {
             String translated = translateBaidu(mode, baiduConfig, text);
             if (translated != null) return translated;
         }
         // An installed local model avoids a call to the public backup services.
-        String local = alreadyDownloaded(mode, from, to, text);
+        String local = preferMemory ? null : alreadyDownloaded(mode, from, to, text);
         if (local != null) {
             DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.MLKIT_FIRST_USED, 1);
             return local;
@@ -722,7 +863,7 @@ final class TranslationEngine {
         if (!pieces.isEmpty()) {
             Future<String> remote = requestProvider(cancelled -> memory(mode, from, to, pieces, cancelled));
             if (remote != null) {
-                long limit = MemoryCircuit.deadline(alternate, OnlineTranslation.remoteWaitMillis(pieces.size()));
+                long limit = MemoryCircuit.deadline(alternate, OnlineTranslation.myMemoryWaitMillis(pieces.size()));
                 try {
                     String translated = OnlineTranslation.awaitProvider(remote, limit);
                     if (translated != null && !translated.isBlank()) {
@@ -745,6 +886,11 @@ final class TranslationEngine {
                     remote.cancel(true);
                 }
             }
+        }
+        // Gemini: MyMemory 超时/失败后及时回退离线引擎或缓存，不把长尾拖在在线路径上
+        if (!Thread.currentThread().isInterrupted()) {
+            local = alreadyDownloaded(mode, from, to, text);
+            if (local != null) return local;
         }
         if (alternate && !Thread.currentThread().isInterrupted()) {
             Future<String> other = requestProvider(cancelled -> measured(mode, DiagnosticsRecorder.Engine.APERTIUM,
@@ -816,16 +962,43 @@ final class TranslationEngine {
         return translateMlKit(mode, from, to, text);
     }
 
+    private Translator fallbackTranslator(String from, String to) {
+        String pair = from + "->" + to;
+        synchronized (fallbackTranslators) {
+            Translator existing = fallbackTranslators.get(pair);
+            if (existing != null) return existing;
+            if (fallbackTranslators.size() >= 4) {
+                var oldest = fallbackTranslators.entrySet().iterator();
+                if (oldest.hasNext()) {
+                    var entry = oldest.next();
+                    oldest.remove();
+                    try { entry.getValue().close(); } catch (RuntimeException ignored) {}
+                }
+            }
+            Translator created = Translation.getClient(new TranslatorOptions.Builder()
+                    .setSourceLanguage(from).setTargetLanguage(to).build());
+            fallbackTranslators.put(pair, created);
+            return created;
+        }
+    }
+
+    private void closeFallbackTranslators() {
+        synchronized (fallbackTranslators) {
+            for (Translator client : fallbackTranslators.values()) {
+                try { client.close(); } catch (RuntimeException ignored) {}
+            }
+            fallbackTranslators.clear();
+        }
+    }
+
     private String translateMlKit(DiagnosticsRecorder.Mode mode, String from, String to, String text) {
         if (Thread.currentThread().isInterrupted()) return null;
-        Translator local = null;
         long started = 0;
         DiagnosticsRecorder.Outcome outcome = DiagnosticsRecorder.Outcome.FAILED;
         try {
             if (!modelReady(from) || !modelReady(to)) return null;
             started = System.nanoTime();
-            local = Translation.getClient(new TranslatorOptions.Builder()
-                    .setSourceLanguage(from).setTargetLanguage(to).build());
+            Translator local = fallbackTranslator(from, to);
             String value = Tasks.await(local.translate(text), 850, TimeUnit.MILLISECONDS);
             if (value != null) {
                 outcome = DiagnosticsRecorder.Outcome.OK;
@@ -842,7 +1015,6 @@ final class TranslationEngine {
         } catch (ExecutionException unavailable) {
             return null;
         } finally {
-            if (local != null) local.close();
             if (started != 0) DIAG.translation(mode, 1, 0, 0, DiagnosticsRecorder.Engine.MLKIT_OFFLINE,
                     DiagnosticsRecorder.microsSince(started), outcome, false);
         }

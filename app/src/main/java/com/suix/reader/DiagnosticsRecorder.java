@@ -11,9 +11,9 @@ final class DiagnosticsRecorder {
     static final long UNKNOWN = -1;
     private static final int WIDTH = 15;
     private static final int FRAME = 1, PIPELINE = 2, SCROLL = 3, OVERLAY = 4, TRANSLATE = 5, WINDOW = 6,
-            SCROLL_GEOMETRY = 7, MODEL_DOWNLOAD = 8, DRAW_BLOCK = 9, DRAW_APPLY = 10, ALIGN = 11, JANK = 12, OCR = 13, RENDER_ISSUE = 14;
+            SCROLL_GEOMETRY = 7, MODEL_DOWNLOAD = 8, DRAW_BLOCK = 9, DRAW_APPLY = 10, ALIGN = 11, JANK = 12, OCR = 13, RENDER_ISSUE = 14, ORIGIN_PROBE = 15;
     private static final String[] BUCKET_NAMES = {"LE_8_333_MS", "LE_16_667_MS", "LE_33_333_MS", "GT_33_333_MS", "UNKNOWN"};
-    private static final String[] TYPES = {"", "F", "P", "S", "O", "T", "W", "G", "D", "B", "A", "Q", "J", "I", "R"};
+    private static final String[] TYPES = {"", "F", "P", "S", "O", "T", "W", "G", "D", "B", "A", "Q", "J", "I", "R", "Y"};
     private static final Pipeline[] PIPELINES = Pipeline.values();
     private static final Phase[] PHASES = Phase.values();
     private static final Mode[] MODES = Mode.values();
@@ -34,11 +34,12 @@ final class DiagnosticsRecorder {
         SETTLE_FRAME, STALE_GEOMETRY_DISCARDED, WINDOW_BLOCKED, STALE_RETRY_ONCE, OCR_MOTION_EVICTED,
         FAST_COORDINATE_MOVE, AHEAD_STARTED, AHEAD_READY, AHEAD_HIT, AHEAD_TREE_VISITED,
         AHEAD_TREE_TEXT, AHEAD_TREE_FILTERED, AHEAD_TREE_NO_POSITION, AHEAD_TREE_INHERITED,
-        AHEAD_TREE_ACCEPTED, AHEAD_QUEUE_ACCEPTED, AHEAD_WAITING_SLOT, WIDER_COLUMN, HORIZONTAL_COLUMN_HELD, MASK_LANE_EXTENDED, GLYPH_TOP_ALIGNED, BLANK_MASK_AVOIDED, VISIBLE_TAIL_ANCHORED, ONE_LINE_PARAGRAPH_GAP, READING_END_ALIGNED, CROSS_PARAGRAPH_JUMP_BLOCKED, WRAP_HELD, VISUAL_SEEDED, VISUAL_MATCHED, VISUAL_APPLIED, VISUAL_EXPIRED, VISUAL_IDLE_CAPTURE, VISUAL_MOTION_CAPTURE, VISUAL_SOURCE_CLIPPED, VISUAL_SOURCE_COMPLETE, DIRECT_TRANSIENT_MISS, DIRECT_RECOVERED, DIRECT_DRAW_FOLLOW, FLOW_SOURCE_VERIFIED, FLOW_STEP_ACCEPTED, FLOW_DRAW_FOLLOW, FLOW_ELIGIBLE_BLOCKS, AHEAD_TREE_ORDERED, FLOW_OPENCV_AGREE, FLOW_OPENCV_FALLBACK, FLOW_OPENCV_DISAGREE, CLIP_VIEWPORT, CLIP_LAYOUT_HEIGHT, CLIP_LAYOUT_WIDTH, CLIP_OBSTRUCTION, FLOW_NO_TRUSTED_ROI, FLOW_REFERENCE_NATIVE, FLOW_REFERENCE_READY, FLOW_REFERENCE_GEOMETRY_REJECTED, FLOW_FRAME_NO_REFERENCE, FLOW_FRAME_BAD_CLOCK, FLOW_FRAME_SIZE_MISMATCH, FLOW_FINGERPRINT_MISMATCH, STATIONARY_ANCHOR_RENEWED, NEIGHBOR_POSITION_CONFLICT, PRIORITY_ANCHOR_READ, FLOW_BOOTSTRAP_REQUEST, FLOW_BOOTSTRAP_READY, FLOW_BOOTSTRAP_CAPTURE_FAILED, FLOW_BOOTSTRAP_BUFFER_MATCH, ANCHOR_RATE_REDUCED, MEMORY_CIRCUIT_OPEN, MLKIT_FIRST_USED, NODE_TRACK_RECOVERY, FLING_PAIR_RECOVERY, PAGE_RELAY, FLOW_SHIFT_MATCH, FLOW_WITNESS_TARGET, FLOW_GATE_REJECTED, FLOW_LAYOUT_NEWER, FLOW_TIME_GAP, STAGGERED_PAIR, SECOND_ANCHOR_PROBE }
+        AHEAD_TREE_ACCEPTED, AHEAD_QUEUE_ACCEPTED, AHEAD_WAITING_SLOT, WIDER_COLUMN, HORIZONTAL_COLUMN_HELD, MASK_LANE_EXTENDED, GLYPH_TOP_ALIGNED, BLANK_MASK_AVOIDED, VISIBLE_TAIL_ANCHORED, ONE_LINE_PARAGRAPH_GAP, READING_END_ALIGNED, CROSS_PARAGRAPH_JUMP_BLOCKED, NODE_SCROLLED_AWAY, APPLY_DEFERRED, APPLY_MOUNTED_CLIPPED, WRAP_HELD, VISUAL_SEEDED, VISUAL_MATCHED, VISUAL_APPLIED, VISUAL_EXPIRED, VISUAL_IDLE_CAPTURE, VISUAL_MOTION_CAPTURE, VISUAL_SOURCE_CLIPPED, VISUAL_SOURCE_COMPLETE, DIRECT_TRANSIENT_MISS, DIRECT_RECOVERED, DIRECT_DRAW_FOLLOW, FLOW_SOURCE_VERIFIED, FLOW_STEP_ACCEPTED, FLOW_DRAW_FOLLOW, FLOW_ELIGIBLE_BLOCKS, AHEAD_TREE_ORDERED, FLOW_OPENCV_AGREE, FLOW_OPENCV_FALLBACK, FLOW_OPENCV_DISAGREE, CLIP_VIEWPORT, CLIP_LAYOUT_HEIGHT, CLIP_LAYOUT_WIDTH, CLIP_OBSTRUCTION, FLOW_NO_TRUSTED_ROI, FLOW_REFERENCE_NATIVE, FLOW_REFERENCE_READY, FLOW_REFERENCE_GEOMETRY_REJECTED, FLOW_FRAME_NO_REFERENCE, FLOW_FRAME_BAD_CLOCK, FLOW_FRAME_SIZE_MISMATCH, FLOW_FINGERPRINT_MISMATCH, STATIONARY_ANCHOR_RENEWED, NEIGHBOR_POSITION_CONFLICT, PRIORITY_ANCHOR_READ, FLOW_BOOTSTRAP_REQUEST, FLOW_BOOTSTRAP_READY, FLOW_BOOTSTRAP_CAPTURE_FAILED, FLOW_BOOTSTRAP_BUFFER_MATCH, ANCHOR_RATE_REDUCED, MEMORY_CIRCUIT_OPEN, MLKIT_FIRST_USED, NODE_TRACK_RECOVERY, FLING_PAIR_RECOVERY, PAGE_RELAY, FLOW_SHIFT_MATCH, FLOW_WITNESS_TARGET, FLOW_GATE_REJECTED, FLOW_LAYOUT_NEWER, FLOW_TIME_GAP, STAGGERED_PAIR, SECOND_ANCHOR_PROBE, FINAL_SOURCE_CONTRADICTION, FINAL_LOCAL_REPAIR, ANCHOR_EARLY_OFFERED, ANCHOR_EARLY_REDRAW, ANCHOR_EARLY_PAINTED, LOCAL_STATIONARY_REPAIR, NATIVE_CARD_PAINTED, NATIVE_CARD_NO_ROOM, UNVERIFIED_REVERSE_HELD,
+        PROBE_RESIDUAL_REMOVED, PROBE_REQUIRES_BATCH, PADDLE_LINES, PADDLE_FALLBACK, BERGAMOT_ERROR }
     private final LongAdder[] renderIssues = counters(RENDER_ISSUES.length);
     enum Phase { IDLE, DRAG, FLING, UNKNOWN }
     enum Mode { OFFLINE, ONLINE, AZURE }
-    enum Engine { NONE, CACHE, MLKIT_OFFLINE, GOOGLE, MYMEMORY, APERTIUM, AZURE, BUNDLED_OFFLINE, BAIDU }
+    enum Engine { NONE, CACHE, MLKIT_OFFLINE, GOOGLE, MYMEMORY, APERTIUM, AZURE, BUNDLED_OFFLINE, BAIDU, BERGAMOT }
     enum Outcome { OK, FAILED, THROTTLED, TIMEOUT, CANCELLED, FALLBACK_STARTED }
     enum ProviderFailure { NONE, HTTP, DNS, TLS, INVALID_RESPONSE, IO }
     enum ModelEvent { STARTED, READY, FAILED, TIMEOUT }
@@ -79,6 +80,7 @@ final class DiagnosticsRecorder {
     private final LongAdder usableBatches = new LongAdder(), paragraphBatchRows = new LongAdder();
     private final LongAdder segments = new LongAdder(), cacheHits = new LongAdder(), languageSkips = new LongAdder();
     private final LongAdder errorSumMilliPx = new LongAdder(), errorSamples = new LongAdder();
+    private final java.util.concurrent.atomic.AtomicInteger alignSampleCounter = new java.util.concurrent.atomic.AtomicInteger();
     private final AtomicLong maxError = new AtomicLong();
     private final LongAdder scrollSnapshotFallbacks = new LongAdder();
     private final LongAdder placementChecks = new LongAdder(), placementDistance = new LongAdder();
@@ -280,6 +282,13 @@ final class DiagnosticsRecorder {
                 Math.round(observedY * 1000.0), Math.round(appliedY * 1000.0), 0, 0);
     }
 
+    // Only record disagreements. A proposed step is not a Canvas measurement.
+    void originProbe(int container, int bound, int placed, int node, boolean accepted) {
+        if (accepted && bound == placed) return;
+        renderIssue(accepted ? RenderIssue.PROBE_RESIDUAL_REMOVED : RenderIssue.PROBE_REQUIRES_BATCH, 1);
+        append(ORIGIN_PROBE, container, bound, placed, node, accepted ? 1 : 0, 0, 0, 0, 0);
+    }
+
     void checkPlacement(int previousTop, int measuredTop) {
         long distance = Math.abs((long) previousTop - measuredTop);
         placementChecks.increment();
@@ -324,7 +333,12 @@ final class DiagnosticsRecorder {
             alignmentErrorX.add(Math.abs((long) dx));
             maximum(worstAlignmentX, Math.abs((long) dx));
         }
-        append(ALIGN, frame, block, dx, dy, drawnMask, target, ageUs, readUs, targetCoveredPermille);
+        // Gemini: sample high-frequency Q during smooth scroll; full detail on large error / idle settle
+        int adx = Math.abs(dx), ady = Math.abs(dy);
+        boolean stateChange = ady >= DiagSampling.SCROLL_ERROR_THRESHOLD_PX || adx >= DiagSampling.SCROLL_ERROR_THRESHOLD_PX
+                || !moving;
+        boolean emit = stateChange || (alignSampleCounter.incrementAndGet() % DiagSampling.SMOOTH_SAMPLE_EVERY) == 0;
+        if (emit) append(ALIGN, frame, block, dx, dy, drawnMask, target, ageUs, readUs, targetCoveredPermille);
     }
 
     void renderIssue(RenderIssue reason, int count) {
@@ -614,6 +628,10 @@ final class DiagnosticsRecorder {
         line(out, "Q: recent preceding canvas draw vs independently refreshed, unclipped accessibility node. May include motion between timestamps; age and IPC latency are recorded. No prediction is used as truth.");
         line(out, "sameNodeBoundsPairs compares neighboring motion samples for one block within 50 ms when its node bounds matched. Draw movement includes corrections.");
         line(out, "J: estimated bursts from overlay redraws, not system frame timeline. Percentiles are bounded-histogram estimates.");
+        line(out, "FAST_COORDINATE_MOVE counts rows updated through the geometry-only path, not failures.");
+        line(out, "CROSS_PARAGRAPH_JUMP_BLOCKED counts rejected line-layout shifts, not observed jumps.");
+        line(out, "glyphFallbacksAcrossUpdates counts missing source-glyph geometry, not target font substitutions.");
+        line(out, "B textRect is measured after applying the final readable line boundary. Rectangles may still contain clip holes.");
         line(out, "Events capped at ring capacity. Aggregate counters cover the app process.");
         for (int row = 0; row < count; row++) writeEvent(out, snapshot, row * WIDTH);
     }
@@ -657,6 +675,9 @@ final class DiagnosticsRecorder {
                     + "|predictedOffsetPx=" + decimal(d) + "|actualAnchorOffsetPx=" + decimal(e)
                     + "|errorPx=" + decimal(f) + "|staleGhostEvicted=" + g
                     + "|drawnYPx=" + signedDecimal(h) + "|anchorYPx=" + signedDecimal(i);
+            case ORIGIN_PROBE -> "container=" + a + "|boundYPx=" + b + "|placedYPx=" + c
+                    + "|nodeYPx=" + d + "|bindingStepPx=" + (d-b)
+                    + "|proposedStepPx=" + (e == 0 ? "-" : Long.toString(d-c));
             case SCROLL_GEOMETRY -> "basis=screen|container=" + a + "|base=" + b + "|matches=" + c
                     + "|sampleAgeMs=" + d + "|beforeYPx=" + signedDecimal(e)
                     + "|observedYPx=" + signedDecimal(f) + "|appliedYPx=" + signedDecimal(g);

@@ -6,6 +6,8 @@ import java.nio.file.*;
 import java.util.*;
 
 final class ReportArchive {
+    static final int MAX_ARCHIVED_REPORTS = 12;
+
     static void write(File dir, String name, String report) throws IOException {
         Files.createDirectories(dir.toPath());
         Path tmp = new File(dir, "writing.tmp").toPath();
@@ -14,6 +16,17 @@ final class ReportArchive {
             out.getFD().sync();
         }
         Files.move(tmp, new File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        prune(dir, MAX_ARCHIVED_REPORTS);
+    }
+
+    static void prune(File dir, int maxKeep) {
+        if (maxKeep < 1 || !dir.isDirectory()) return;
+        File[] files = dir.listFiles((d, n) -> n.startsWith("reading-") && n.endsWith(".txt"));
+        if (files == null || files.length <= maxKeep) return;
+        Arrays.sort(files, Comparator.comparingLong(File::lastModified).reversed());
+        for (int i = maxKeep; i < files.length; i++) {
+            files[i].delete();
+        }
     }
 
     static File[] list(File dir) throws IOException {

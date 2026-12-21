@@ -1,0 +1,5 @@
+Tesseract4Android 4.8.0 (Apache License 2.0)
+https://github.com/adaptech-cz/Tesseract4Android
+Tesseract OCR and tessdata_fast English language data (Apache License 2.0)
+https://github.com/tesseract-ocr/tessdata_fast
+See Tesseract-LICENSE.txt.

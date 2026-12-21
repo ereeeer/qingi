@@ -20,8 +20,10 @@ public class Version236Test {
     }
 
     @Test public void shortDeadlineAndCoolingMustNeverRemoveTheOnlyOnlineRoute() {
+        // Gemini reply 1 item 3: MyMemory 600–800ms (chosen 700). Always cap, even without alternate.
         assertEquals(450, MemoryCircuit.deadline(true,5_800));
-        assertEquals(5_800, MemoryCircuit.deadline(false,5_800));
+        assertEquals(700, MemoryCircuit.deadline(false,5_800));
+        assertEquals(700, MemoryCircuit.MYMEMORY_TIMEOUT_MS);
         var circuit = new MemoryCircuit();
         assertFalse(circuit.failed(1000,false));
         assertFalse(circuit.failed(1100,true));

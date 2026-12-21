@@ -1,6 +1,6 @@
 package com.suix.reader;
 
-/** Render-only lead and timeout policy. Never feed a prediction back to measured geometry. */
+/** Lead uses Gemini ScrollPrediction closed loop; coast may compensate render between samples. */
 final class ScrollFollow {
     static final long MAX_AGE_MS = 95;
     /** Keep the last aligned translation up while a scroll sample is late, instead of flashing the original. */
@@ -90,41 +90,59 @@ final class ScrollFollow {
     }
 
     static final class Lead {
-        private static final long HORIZON_MS = 32;
+        private final ScrollPrediction prediction = new ScrollPrediction();
         private long at;
-        private float y, speed;
-        private int direction, consistent;
+        private float y; // last observed absolute origin Y
+        private float frameIntervalSec = 1f / 120f;
+
+        void setFrameIntervalSec(float sec) {
+            if (sec > 0f) frameIntervalSec = sec;
+        }
+
+        /** @param next absolute scroll-container origin Y */
         void observe(float next, long nanos) {
-            if (nanos <= at) return;
-            float gapMs = (nanos - at) / 1_000_000f;
-            float delta = next - y;
-            if (at == 0 || gapMs > 80 || gapMs < 2 || Math.abs(delta) < 1 || Math.abs(delta) > 300) {
-                speed = 0;
-                direction = consistent = 0;
+            if (nanos <= at && at != 0) return;
+            float nowSec = nanos / 1_000_000_000f;
+            if (at == 0) {
+                prediction.reset();
+                prediction.seedAbsolute(next);
             } else {
-                int sign = delta < 0 ? -1 : 1;
-                float measured = Math.max(-5, Math.min(5, delta / gapMs));
-                if (sign != direction) {
-                    consistent = 1;
-                    speed = measured;
+                float gapMs = (nanos - at) / 1_000_000f;
+                float delta = next - y;
+                if (gapMs > 80 || gapMs < 2) {
+                    prediction.reset();
+                    prediction.seedAbsolute(next);
                 } else {
-                    consistent = Math.min(3, consistent + 1);
-                    speed = speed * 0.4f + measured * 0.6f;
+                    prediction.onScrollSample(nowSec, delta, frameIntervalSec);
                 }
-                direction = sign;
             }
             y = next;
             at = nanos;
         }
-        int offset(long now, boolean moving) {
-            if (!moving || consistent < 2 || !current(at, now, HORIZON_MS)) return 0;
-            float age = (now - at) / 1_000_000f;
-            // Coast only for the time since the last real sample. A fixed 16ms
-            // lead draws the translation ahead of text that was just measured,
-            // and the next anchor teleports it back.
-            float coast = age <= 12f ? age : 12f * (HORIZON_MS - age) / (HORIZON_MS - 12f);
-            if (coast <= 0f) return 0;
-            return Math.round(Math.max(-18, Math.min(18, speed * coast)));
+
+        /** Anchor in the same absolute origin space as observe(). */
+        float correctToAnchor(float yAnchorAbsolute) {
+            return prediction.onAnchorArrived(yAnchorAbsolute);
         }
+
+        float predictedY() { return prediction.yRender(); }
+        float predDeltaY() { return prediction.lastPredDeltaY(); }
+        float smoothV() { return prediction.smoothV(); }
+
+        /** Predicted draw offset relative to last observed absolute Y (Gemini blend kept). */
+        int offset(long now, boolean moving) {
+            if (!moving || at == 0 || !current(at, now, 32)) return 0;
+            float age = (now - at) / 1_000_000f;
+            float offset = prediction.drawOffset(y);
+            if (age > 12f) {
+                float horizon = 32f;
+                float factor = Math.max(0f, (horizon - age) / (horizon - 12f));
+                offset *= factor;
+            }
+            return Math.round(ScrollPrediction.clamp(offset, -PRED_DELTA_CLAMP_DRAW, PRED_DELTA_CLAMP_DRAW));
+        }
+
+        private static final float PRED_DELTA_CLAMP_DRAW = 180f;
     }
+
 }

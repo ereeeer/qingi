@@ -11,6 +11,10 @@ final class SettingsStore {
     static final String ACTIVE = "active";
     static final String SOURCE = "source";
     static final String TARGET = "target";
+    static final String PADDLE = "paddle";
+    static final String BERGAMOT = "bergamot";
+    static final String ENGLISH_OCR = "english_ocr";
+    static final String MEMORY_FIRST = "memory_first";
     static final String OCR = "ocr";
     static final String ONLINE = "online";
     static final String FONT_SCALE = "font_scale_v2";
@@ -97,6 +101,11 @@ final class SettingsStore {
         // An old 100% default gets the new reading default. Keep other custom sizes.
         int requested = saved == 0 ? (legacy == 100 ? DEFAULT_FONT_SCALE : legacy) : saved;
         return Math.max(MIN_FONT_SCALE, Math.min(MAX_FONT_SCALE, requested));
+    }
+
+    static int stepFontScale(int current, int delta) {
+        int clamped = Math.max(MIN_FONT_SCALE, Math.min(MAX_FONT_SCALE, current));
+        return Math.max(MIN_FONT_SCALE, Math.min(MAX_FONT_SCALE, clamped + delta));
     }
 
     static boolean compare(Context context) { return prefs(context).getBoolean(COMPARE, false); }

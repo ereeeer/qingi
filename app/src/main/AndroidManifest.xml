@@ -20,7 +20,7 @@
         <meta-data android:name="io.sentry.session-replay.session-sample-rate" android:value="0" />
         <meta-data android:name="io.sentry.session-replay.on-error-sample-rate" android:value="0" />
         <meta-data android:name="io.sentry.logs.enabled" android:value="false" />
-        <activity android:name=".MainActivity" android:exported="true">
+        <activity android:enableOnBackInvokedCallback="false" android:windowSoftInputMode="adjustResize" android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

@@ -23,6 +23,8 @@ final class ReadingFrame {
         if (compact > 0 && compact <= available) return 1;
         if (tight > 0 && tight <= available) return 2;
         if (excerpt > 0 && excerpt <= available) return 3;
+        // Prefer a prepared concise rendering over clipping the overflowing full text.
+        if (excerpt > 0) return 3;
         return 0;
     }
 
@@ -85,6 +87,16 @@ final class ReadingFrame {
     static int fullLineBottom(int firstTop, int pitch, int limit) {
         if (pitch <= 0 || limit <= firstTop) return firstTop;
         return firstTop + ((limit - firstTop) / pitch) * pitch;
+    }
+
+    /** Floor a partial lower edge to the layout's actual line boundary.
+     * If the layout already fits, never drop its shorter final line. */
+    static int paintBottom(int layoutTop, int layoutBottom, int availableBottom,
+                           int crossingTop, int crossingBottom) {
+        if (availableBottom >= layoutBottom) return layoutBottom;
+        if (availableBottom <= layoutTop) return layoutTop;
+        if (crossingBottom <= availableBottom) return availableBottom;
+        return Math.max(layoutTop, Math.min(availableBottom, crossingTop));
     }
 
     static boolean hasVisibleTranslation(int top, int height, int clipTop, int clipBottom) {

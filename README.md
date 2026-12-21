@@ -1,3 +1,20 @@
+# 轻译 2.71 · 独立安装版
+
+- 包名 `com.suix.reader.ui270`，版本号 83。手机构建为 ARM64，最低 Android 8。应用在 Android 14 及以上提供图片识别。PaddleOCR 在本地识别中英文图片，未得到可译文字时可回退至 ML Kit。
+- 初始使用智能在线。选 Bergamot 后按方向下载离线模型，英译中约 51.9 MB，中译英约 54.6 MB。支持英语和中、日、韩、法、德、西语互译，非英语之间经英语中转。需要可运行 WebAssembly 的 Android System WebView。模型保存在应用私有目录，卸载会清除。可在切换语言或引擎后删除已下载的方向。
+- 可分享的小源码 ZIP 不含编译缓存、签名密钥、大型二进制依赖、已下载的翻译模型或运行日志。`tools/assets.lock` 记录 6 个构建依赖的来源和 SHA-256。恢复脚本只补齐缺少或不匹配的文件，无需下载 Bergamot 语言包。
+- 在已配置 Android SDK 35 和 JDK 17 的 Linux 上，从项目根目录执行以下命令。
+
+```bash
+bash tools/restore-assets.sh
+bash gradlew --max-workers=2 -PphoneApk -PcardTrialPreview testDebugUnitTest assembleDebug
+python3 tools/pack-source.py
+```
+
+APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。本地新建的调试证书可能与发布包不同。重打源码用最后一条命令即可。
+
+## 历史版本记录
+
 # 轻译
 
 轻译是 Android 伴随翻译应用。开启无障碍服务后，可直接切换到正在阅读的应用。轻译优先翻译可见的正文。每次绘制先盖住各段原文，再在同一帧绘出译文。段落滚出阅读区时会被裁切，节点正文变更后会撤下对应译文。

@@ -115,7 +115,7 @@ final class ImageReading {
         return added;
     }
 
-    private static Rect screenBounds(Rect area, Rect viewport, int width, int height) {
+    static Rect screenBounds(Rect area, Rect viewport, int width, int height) {
         if (area == null || area.isEmpty()) return null;
         float sx = (float) viewport.width() / width;
         float sy = (float) viewport.height() / height;

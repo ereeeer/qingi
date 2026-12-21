@@ -245,10 +245,13 @@ public class ReadingAlgorithmsTest {
 
     @Test public void shortTranslationKeepsAShortSentenceOrUsesAnExcerpt() {
         assertEquals("已完成", TranslationExcerpt.from("已完成"));
-        assertTrue(TranslationExcerpt.from("这是一个有足够长度的短句。这里还有接下来必须在详细翻译中保留的其他信息。")
-                .startsWith("这是一个"));
+        String concise = TranslationExcerpt.from("这是一个有足够长度的短句。这里还有接下来必须在详细翻译中保留的其他信息。");
+        assertTrue(concise.startsWith("这是一个"));
+        assertFalse(concise.contains("…"));
         String repeatedEmoji = "🙂".repeat(40);
-        assertEquals("🙂".repeat(20) + "…", TranslationExcerpt.from(repeatedEmoji));
+        String emojiExcerpt = TranslationExcerpt.from(repeatedEmoji);
+        assertFalse(emojiExcerpt.contains("…"));
+        assertTrue(emojiExcerpt.codePointCount(0, emojiExcerpt.length()) <= 40);
     }
 
     private static float eventY(ScrollDisplacement track, int dy, int absolute, long time) {

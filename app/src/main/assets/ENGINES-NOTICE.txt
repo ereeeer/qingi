@@ -1,0 +1,17 @@
+PaddleOCR PP-OCRv4 mobile detector and recognizer, ONNX conversion by RapidAI.
+PaddleOCR and RapidOCR are distributed under Apache License 2.0 (see Tesseract-LICENSE.txt).
+https://github.com/PaddlePaddle/PaddleOCR/tree/release/2.7
+https://www.modelscope.cn/models/RapidAI/RapidOCR/files?Revision=v3.10.0
+ONNX Runtime 1.22.0 (MIT), see ONNX-LICENSE.txt and ONNX-ThirdPartyNotices.txt.
+https://github.com/microsoft/onnxruntime/tree/v1.22.0
+
+Bergamot Translator, @browsermt/bergamot-translator 0.4.9, MPL 2.0.
+See MPL-2.0.txt. Source and build instructions:
+https://github.com/browsermt/bergamot-translator
+https://registry.npmjs.org/@browsermt/bergamot-translator/-/bergamot-translator-0.4.9.tgz
+The modified source file assets/bergamot/translator-worker.js is included in this APK
+under the MPL 2.0. It accepts a local glue URL and WebAssembly bytes from reader.js.
+The application fetches selected translation models separately from Mozilla's
+Firefox Translations collection, using the file identifiers in assets/bergamot/packs.tsv.
+https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models/records
+https://github.com/mozilla/firefox-translations-models

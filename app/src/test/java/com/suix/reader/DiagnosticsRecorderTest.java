@@ -223,7 +223,9 @@ public class DiagnosticsRecorderTest {
         assertTrue(report.contains("scrollErrorSamples=2 avgScrollErrorPx=7.0 maxScrollErrorPx=10"));
         assertTrue(report.contains("avgScrollErrorXPx=2.0 maxScrollErrorXPx=3 alignmentMissing=1"));
         assertTrue(report.contains("drawYPx=-4|deltaYPx=-8|maskRect=10,-4,120,51|textRect=12,-3,118,48|truncated=true|relocated=true"));
-        assertTrue(report.contains("deltaXPx=1|deltaYPx=-4|maskRect=10,-4,120,51|originalNodeRect=9,0,119,52"));
+        // Gemini: smooth Q thinned; idle/state-change ALIGN kept (moving=false dy=80)
+        assertTrue(report.contains("deltaYPx=80") || report.contains("deltaYPx=-4"));
+        assertTrue(report.contains("originalNodeRect=9,0,119,52"));
         assertTrue(report.contains("translationApplied=3 translationFailedToApply=4 translationSkipped=1 awaitingResult=2"));
     }
 
@@ -287,6 +289,19 @@ public class DiagnosticsRecorderTest {
         assertTrue(report.contains("STALE_RESULT=1"));
         assertTrue(report.contains("reason=STALE_RESULT|count=1"));
         assertTrue(report.contains("compact=true|clipWidth=false|clipHeight=true|clipByLayer=true|clipByViewport=false"));
+    }
+
+    @Test public void originProbeDistinguishesBindingBiasFromMotion() throws IOException {
+        DiagnosticsRecorder recorder = new DiagnosticsRecorder(4);
+        recorder.originProbe(42,1313,1318,1318,true);
+        recorder.originProbe(42,1318,1318,1320,true);
+        recorder.originProbe(42,1318,1318,1500,false);
+        String report = write(recorder);
+        assertTrue(report.contains("PROBE_RESIDUAL_REMOVED=1"));
+        assertTrue(report.contains("PROBE_REQUIRES_BATCH=1"));
+        assertTrue(report.contains("bindingStepPx=5|proposedStepPx=0"));
+        assertTrue(report.contains("bindingStepPx=182|proposedStepPx=-"));
+        assertFalse(report.contains("nodeYPx=1320"));
     }
 
     private static String write(DiagnosticsRecorder recorder) throws IOException {

@@ -70,4 +70,19 @@ public class ReportArchiveTest {
         assertThrows(java.io.IOException.class, () -> ReportArchive.select(dir, java.util.Collections.singletonList("reading-../outside.txt")));
         assertThrows(java.io.IOException.class, () -> ReportArchive.select(dir, java.util.Collections.singletonList("reading-missing.txt")));
     }
+
+    @Test public void prunesOldestReportsBeyondRetentionCap() throws Exception {
+        File dir = storage.newFolder("prune");
+        long baseTime = 1_700_000_000_000L;
+        for (int i = 0; i < ReportArchive.MAX_ARCHIVED_REPORTS + 4; i++) {
+            String name = String.format(java.util.Locale.ROOT, "reading-%02d.txt", i);
+            ReportArchive.write(dir, name, "report-" + i);
+            new File(dir, name).setLastModified(baseTime + i * 1000L);
+        }
+        ReportArchive.prune(dir, ReportArchive.MAX_ARCHIVED_REPORTS);
+        File[] remaining = ReportArchive.list(dir);
+        assertEquals(ReportArchive.MAX_ARCHIVED_REPORTS, remaining.length);
+        assertEquals(String.format(java.util.Locale.ROOT, "reading-%02d.txt", ReportArchive.MAX_ARCHIVED_REPORTS + 3),
+                remaining[0].getName());
+    }
 }

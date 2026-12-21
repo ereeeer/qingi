@@ -38,6 +38,9 @@ final class ReadingOverlay extends View {
     private boolean moving, firstPaintSaved;
     private final ScrollMotion motion = new ScrollMotion();
     private final VisualTrail visualTrail = new VisualTrail();
+    private final DiagSampling diagSampling = new DiagSampling();
+    private final FragmentCache fragmentCache = new FragmentCache();
+    private float lastPredDeltaY;
     private int flowGroup, flowPainted;
     private java.util.Set<BlockKey> flowKeys = java.util.Collections.emptySet();
     private Rect calibrationArea;
@@ -70,6 +73,7 @@ final class ReadingOverlay extends View {
     private final ScreenCoordinates coordinates = new ScreenCoordinates();
     private final Rect usableScreen = new Rect();
     private final Rect drawRect = new Rect(), canvasClip = new Rect(), wideTextBox = new Rect(), sourceMask = new Rect();
+    private final Rect translationTextBox = new Rect();
     private final LruCache<BlockKey, BlockState> drawStates = new LruCache<>(160);
     private long frameId, blockId, drawSampleNanos;
     private int waitingResults, rejectedResults, skippedResults, frameApplied, frameFailed, frameSkipped, frameClipped, frameCorrected;
@@ -104,8 +108,10 @@ final class ReadingOverlay extends View {
         Sample last = new Sample(), previous = new Sample();
         final ScrollMotion.Row motion = new ScrollMotion.Row();
         boolean relocation;
-        long eventAt, comparedFrame, comparedAt, comparedBounds;
+        long eventAt, comparedFrame, comparedAt, comparedBounds, earlyAt;
         int comparedDrawY;
+        ApplyFailure.Reason lastApplyFailure = ApplyFailure.Reason.NONE;
+        long applyDeferSince;
         BlockState(long id) { this.id = id; }
     }
 
@@ -148,6 +154,12 @@ final class ReadingOverlay extends View {
         if (target == null || clip == null || target.top <= clip.top || target.bottom >= clip.bottom
                 || target.left < clip.left || target.right > clip.right
                 || !pairableDraw(prior.nanos, readStarted, readReturned, displayHz)) {
+            // Gemini: LAYOUT_PENDING / 缺锚点时优先复用上一帧有效坐标过渡，不直接丢失对齐
+            if (moving && prior.nanos != 0 && prior.mask != 0) {
+                state.comparedAt = prior.nanos;
+                // keep prior draw; skip miss count when we still have a usable last frame
+                return;
+            }
             DIAG.alignmentMissing();
             return;
         }
@@ -178,7 +190,24 @@ final class ReadingOverlay extends View {
 
     void noteDirect(TextRegion region, DirectPlacement.Source source) {
         BlockState state = stateFor(region);
-        if (state.direct == null || source.at() >= state.direct.at()) state.direct = source;
+        if (state.direct == null || source.at() >= state.direct.at()) {
+            state.direct = source;
+            state.earlyAt = 0;
+        }
+    }
+
+    void noteEarlyDirect(TextRegion region, DirectPlacement.Source source, long now) {
+        if (!moving) return;
+        BlockState state = stateFor(region);
+        if (state.direct != null && state.direct.at() >= source.at()) return;
+        state.direct = source;
+        state.earlyAt = source.at();
+        DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ANCHOR_EARLY_OFFERED, 1);
+        Sample painted = state.last;
+        if (source.needsEarlyFrame(painted.x, painted.y, painted.bottom, painted.nanos, now)) {
+            DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ANCHOR_EARLY_REDRAW, 1);
+            postInvalidateOnAnimation();
+        }
     }
 
     void dropDirect(TextRegion region) { stateFor(region).direct = null; }
@@ -279,7 +308,8 @@ final class ReadingOverlay extends View {
             if (old.bounds.width() != next.bounds.width() || old.bounds.height() != next.bounds.height()
                     || Math.abs(old.bounds.left - next.bounds.left) > 6 || !sameClipX(old.clip, next.clip)
                     || old.alignment != next.alignment || old.fontStyle != next.fontStyle
-                    || !java.util.Objects.equals(old.lines, next.lines)) continue;
+                    || !java.util.Objects.equals(old.lines, next.lines)
+                    || !sameCardPlacement(old, next)) continue;
             patch.baseRegion = next;
             patch.baseBackground = shader(next);
             patch.trustedAt = target.trustedAt();
@@ -298,13 +328,19 @@ final class ReadingOverlay extends View {
         return true;
     }
 
+    private static boolean sameCardPlacement(TextRegion old, TextRegion next) {
+        if (old.card == null || next.card == null) return old.card == next.card;
+        return CardPlacement.follow(old.card, TextRegion.cardBox(old.bounds), TextRegion.cardBox(next.bounds))
+                .equals(next.card);
+    }
+
     private static boolean sameClipX(Rect a, Rect b) {
         return a == null ? b == null : b != null && a.left == b.left && a.right == b.right;
     }
 
     private record ColumnPlan(ReadingColumn.Span lane, int rightMaskExtension) {}
 
-    private ColumnPlan chooseColumn(TextRegion region, BlockState state, long nanos, List<TextRegion> allRegions) {
+    private ColumnPlan chooseColumn(TextRegion region, BlockState state, long nanos, List<TextRegion> allRegions, boolean compare) {
         Rect box = region.bounds;
         int margin = Math.max(1, Math.round(6 * density));
         int left = region.clip == null ? usableScreen.left : Math.max(usableScreen.left, region.clip.left);
@@ -313,6 +349,23 @@ final class ReadingOverlay extends View {
         ReadingColumn.Span safe = new ReadingColumn.Span(Math.min(box.left, left + margin),
                 Math.max(box.right, right - margin));
         safe = new ReadingColumn.Span(Math.max(left, safe.left()), Math.min(right, safe.right()));
+        CardPlacement.Box card = compare ? null : region.card;
+        if (card != null) {
+            int cap = Math.min(right, card.right() - Math.min(margin, Math.max(0, card.right() - box.right)));
+            CardPlacement.Box original = TextRegion.cardBox(box);
+            for (Rect area : surroundingText)
+                cap = CardPlacement.reserveRight(original, cap, TextRegion.cardBox(area), margin);
+            for (Rect area : protectedAreas)
+                cap = CardPlacement.reserveRight(original, cap, TextRegion.cardBox(area), margin);
+            for (Rect area : otherWindows)
+                cap = CardPlacement.reserveRight(original, cap, TextRegion.cardBox(area), margin);
+            for (TextRegion other : allRegions) if (other != region)
+                cap = CardPlacement.reserveRight(original, cap, TextRegion.cardBox(other.bounds), margin);
+            int start = Math.max(Math.max(left, card.left()), box.left);
+            int end = region.alignment == LEFT ? cap : Math.min(box.right, cap);
+            // Keep the original leading edge. Don't borrow the neighbouring control's lane.
+            return new ColumnPlan(new ReadingColumn.Span(start, Math.max(start, end)), 0);
+        }
         for (Rect area : surroundingText) if (area.bottom > box.top && area.top < box.bottom)
             safe = ReadingColumn.constrainForNeighbor(source, safe, area.left, area.right, margin);
         for (Rect area : protectedAreas) if (area.bottom > box.top && area.top < box.bottom)
@@ -366,24 +419,37 @@ final class ReadingOverlay extends View {
         this.moving = moving;
         usableScreen.set(viewport);
         boolean hadPatches = !patches.isEmpty();
+        // Gemini: LAYOUT_PENDING / POSITION_UNCERTAIN 时复用上一帧有效贴片做过渡，不立刻丢对齐
+        java.util.HashMap<BlockKey, Patch> priorPatches = new java.util.HashMap<>();
+        for (Patch p : patches) priorPatches.put(BlockKey.of(p.region), p);
         patches.clear();
         List<LayoutKey> missing = new ArrayList<>();
         int rejected = 0, pendingLayout = 0, unavailablePosition = 0;
         waitingResults = rejectedResults = skippedResults = 0;
         long nanos = android.os.SystemClock.elapsedRealtimeNanos();
         for (TextRegion region : regions) {
+            String sourceNorm = fragmentCache.normalize(region.source);
             String translated = translation.apply(region.source);
             if (translated == null) {
                 waitingResults++;
+                Patch kept = priorPatches.get(BlockKey.of(region));
+                if (kept != null) {
+                    kept.region = region;
+                    kept.baseRegion = region;
+                    patches.add(kept);
+                } else {
+                    patches.add(coverWhileWaiting(region, stateFor(region), nanos, regions, compare,
+                            positionTime.applyAsLong(region)));
+                }
                 continue;
             }
-            String text = ParagraphRhythm.normalizeBlankLines(translated.trim());
-            if (text.isEmpty() || text.equalsIgnoreCase(region.source.trim())) {
+            String text = fragmentCache.normalize(ParagraphRhythm.normalizeBlankLines(translated.trim()));
+            if (text.isEmpty() || text.equalsIgnoreCase(sourceNorm)) {
                 skippedResults++;
                 continue;
             }
             BlockState blockState = stateFor(region);
-            ColumnPlan plan = chooseColumn(region, blockState, nanos, regions);
+            ColumnPlan plan = chooseColumn(region, blockState, nanos, regions, compare);
             ReadingColumn.Span column = plan.lane();
             if (column.width() < 9 * density) {
                 if (column.width() == 0 && region.bounds.width() >= 9 * density) unavailablePosition++;
@@ -391,12 +457,23 @@ final class ReadingOverlay extends View {
                 rejectedResults++;
                 continue;
             }
-            LayoutKey key = new LayoutKey(text, region.source, compare, column.width(), region.bounds.height(),
+            // Lay the translation out within the original box: a wider supported column is
+            // for the mask only. A neighbor-constrained narrower column still applies.
+            int textWidth = translationSpan(column.left(), column.right(),
+                    region.bounds.left, region.bounds.right)[1]
+                    - translationSpan(column.left(), column.right(),
+                    region.bounds.left, region.bounds.right)[0];
+            LayoutKey key = new LayoutKey(text, sourceNorm, compare, textWidth, region.bounds.height(),
                     region.alignment, region.fontStyle, fontScale, to, region.lines,
                     Math.max(0, Math.round(region.lineHeight / 4f) * 4));
             Fitted fitted = layouts.get(key);
+            if (fitted == null) {
+                String fitMemo = fitMemoKey(key);
+                fitted = fragmentCache.memoPeek(fitMemo);
+                if (fitted != null) layouts.put(key, fitted);
+            }
             PresentedKey sameParagraph = region.fromImage || region.nodeId == 0 ? null
-                    : new PresentedKey(region.group, region.nodeId, region.source, text, to, compare, fontScale, column.width(), region.alignment, region.fontStyle);
+                    : new PresentedKey(region.group, region.nodeId, sourceNorm, text, to, compare, fontScale, textWidth, region.alignment, region.fontStyle);
             if (fitted == null) {
                 missing.add(key);
                 if (sameParagraph != null) fitted = presented.get(sameParagraph);
@@ -408,7 +485,33 @@ final class ReadingOverlay extends View {
                 rejectedResults++;
                 if (fitted == null) pendingLayout++;
                 else unavailablePosition++;
+                Patch kept = priorPatches.get(BlockKey.of(region));
+                if (kept != null) {
+                    kept.region = region;
+                    kept.baseRegion = region;
+                    kept.state.lastApplyFailure = fitted == null
+                            ? ApplyFailure.Reason.LAYOUT_PENDING
+                            : ApplyFailure.Reason.POSITION_UNCERTAIN;
+                    if (kept.state.applyDeferSince == 0) {
+                        kept.state.applyDeferSince = android.os.SystemClock.uptimeMillis();
+                    }
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.APPLY_DEFERRED, 1);
+                    patches.add(kept);
+                } else {
+                    // Cover the original until layout/position is ready so English does not leak.
+                    BlockState waiting = blockState;
+                    waiting.lastApplyFailure = fitted == null
+                            ? ApplyFailure.Reason.LAYOUT_PENDING
+                            : ApplyFailure.Reason.POSITION_UNCERTAIN;
+                    if (waiting.applyDeferSince == 0) {
+                        waiting.applyDeferSince = android.os.SystemClock.uptimeMillis();
+                    }
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.APPLY_DEFERRED, 1);
+                    patches.add(coverWhileWaiting(region, waiting, nanos, regions, compare, trustedAt));
+                }
             } else {
+                blockState.lastApplyFailure = ApplyFailure.Reason.NONE;
+                blockState.applyDeferSince = 0;
                 patches.add(new Patch(region, fitted, shader(region), blockState, trustedAt, column, plan.rightMaskExtension(), sameParagraph));
             }
         }
@@ -463,6 +566,7 @@ final class ReadingOverlay extends View {
                                 break;
                             }
                             layouts.put(key, layout);
+                            fragmentCache.memoStore(fitMemoKey(key), layout);
                             if (++ready % 4 == 0) notifyLayoutReady();
                         }
                     }
@@ -506,6 +610,7 @@ final class ReadingOverlay extends View {
         calibrationArea = null;
         presented.evictAll();
         drawStates.evictAll();
+        fragmentCache.clear();
         settleStarted = 0;
         waitingResults = rejectedResults = skippedResults = 0;
         wasAnimating = false;
@@ -542,19 +647,76 @@ final class ReadingOverlay extends View {
         // without measuring or wrapping text during a fast scroll.
         StaticLayout small = null, tiny = null, excerpt = null;
         if (!key.compare && (translation.getHeight() > key.height || translation.getLineCount() > 1 && key.height < size * 5)) {
+            // Gemini: auto font shrink; StaticLayout is memoized; store glyph metrics after measure
             float compactSize = ReadingFrame.compactTextSize(size, density, key.fontScale, false);
+            String compactGlyphKey = key.text + "|c|" + width + "|" + compactSize + "|" + locale + "|" + key.style + "|" + key.alignment;
             small = layout(key, key.text, width, compactSize, Color.BLACK, key.style, locale);
+            final float smallH = small.getHeight();
+            final int smallFirst = firstInk(small);
+            final int smallLast = lastInk(small);
+            final int smallLines = small.getLineCount();
+            fragmentCache.glyph(compactGlyphKey, () -> FragmentCache.GlyphMeasure.ofLayout(
+                    width, smallH, smallFirst, smallLast, smallLines));
             float tightSize = ReadingFrame.compactTextSize(size, density, key.fontScale, true);
-            if (tightSize + 0.5f < compactSize && (width < 12 * size || small.getHeight() > key.height))
+            FragmentCache.GlyphMeasure compactHit = fragmentCache.glyphIfPresent(compactGlyphKey);
+            boolean needTiny = tightSize + 0.5f < compactSize
+                    && (width < 12 * size || (compactHit != null ? compactHit.height() : smallH) > key.height);
+            if (needTiny) {
+                String tightGlyphKey = key.text + "|t|" + width + "|" + tightSize + "|" + locale + "|" + key.style + "|" + key.alignment;
                 tiny = layout(key, key.text, width, tightSize, Color.BLACK, key.style, locale);
-            String oneLine = TranslationExcerpt.from(key.text);
-            if (oneLine.isEmpty()) oneLine = key.text;
-            else if (!oneLine.equals(key.text.trim()) && !oneLine.endsWith("…")) oneLine += "…";
-            excerpt = layout(key, oneLine, width, compactSize, Color.BLACK, key.style, locale, 0, true);
+                final float tinyH = tiny.getHeight();
+                final int tinyFirst = firstInk(tiny);
+                final int tinyLast = lastInk(tiny);
+                final int tinyLines = tiny.getLineCount();
+                fragmentCache.glyph(tightGlyphKey, () -> FragmentCache.GlyphMeasure.ofLayout(
+                        width, tinyH, tinyFirst, tinyLast, tinyLines));
+            }
+            // Complete shorter renderings first (longest first). When none exists the
+            // full wording is kept and fitted by shrinking, never cut mid-sentence.
+            java.util.List<String> conciseForms = TranslationExcerpt.candidates(key.text);
+            String concise = conciseForms.isEmpty() ? key.text.trim() : conciseForms.get(0);
+            if (concise.isEmpty()) concise = key.text;
+            float tightForExcerpt = ReadingFrame.compactTextSize(size, density, key.fontScale, true);
+            int room = key.height;
+            if (key.lines != null) room = Math.max(1, key.height - key.lines.topInset() - key.lines.bottomInset());
+            excerpt = fitCompleteText(key, concise, width, compactSize, tightForExcerpt, room, locale);
+            if (inkSpan(excerpt) > room) {
+                for (int c = 1; c < conciseForms.size(); c++) {
+                    StaticLayout shorter = fitCompleteText(key, conciseForms.get(c), width, compactSize,
+                            tightForExcerpt, room, locale);
+                    if (inkSpan(shorter) <= room) { excerpt = shorter; break; }
+                    if (inkSpan(shorter) < inkSpan(excerpt)) excerpt = shorter;
+                }
+            }
         }
         return new Fitted(translation, original, shortTranslation, small, tiny, excerpt, padding, gap,
                 firstInk(translation), firstInk(small), firstInk(tiny), firstInk(excerpt),
                 lastInk(translation), lastInk(small), lastInk(tiny), lastInk(excerpt));
+    }
+
+    private static int inkSpan(StaticLayout layout) {
+        if (layout == null) return 0;
+        int span = lastInk(layout) - firstInk(layout);
+        return span > 0 ? span : layout.getHeight();
+    }
+
+    /**
+     * Lay out complete text so its ink fits {@code room}: start at {@code startSize}, then
+     * shrink toward the tight size, and below it only while still readable (>= 8sp).
+     */
+    private StaticLayout fitCompleteText(LayoutKey key, String text, int width, float startSize,
+                                         float tightSize, int room, Locale locale) {
+        StaticLayout best = layout(key, text, width, startSize, Color.BLACK, key.style, locale);
+        if (inkSpan(best) <= room) return best;
+        float floor = Math.min(startSize, Math.max(8f * density, tightSize * 0.8f));
+        float size = startSize;
+        while (size > floor + 0.25f) {
+            size = Math.max(floor, size * 0.92f);
+            StaticLayout smaller = layout(key, text, width, size, Color.BLACK, key.style, locale);
+            best = smaller;
+            if (inkSpan(smaller) <= room) break;
+        }
+        return best;
     }
 
     private static int firstInk(StaticLayout layout) {
@@ -591,22 +753,33 @@ final class ReadingOverlay extends View {
         return layout(key, text, width, size, color, style, locale, extraSpacing, false);
     }
 
+    private static String fitMemoKey(LayoutKey key) {
+        return "fit4|" + key.text + "|" + key.original + "|" + key.width + "|" + key.height + "|" + key.fontScale
+                + "|" + key.target + "|" + key.compare + "|" + key.alignment + "|" + key.style
+                + "|" + key.sourcePitch + "|" + (key.lines == null ? 0 : key.lines.count());
+    }
+
     private StaticLayout layout(LayoutKey key, String text, int width, float size, int color, int style,
                                 Locale locale, int extraSpacing, boolean singleLine) {
-        TextPaint ink = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
-        ink.setColor(color);
-        ink.setTextSize(size);
-        ink.setTypeface(Typeface.create("sans-serif", style));
-        ink.setTextLocale(locale);
-        Layout.Alignment alignment = switch (key.alignment) {
-            case CENTER -> Layout.Alignment.ALIGN_CENTER;
-            case RIGHT -> Layout.Alignment.ALIGN_OPPOSITE;
-            default -> Layout.Alignment.ALIGN_NORMAL;
-        };
-        StaticLayout.Builder builder = StaticLayout.Builder.obtain(text, 0, text.length(), ink, width)
-                .setAlignment(alignment).setIncludePad(false).setLineSpacing(extraSpacing, 1f);
-        if (singleLine) builder.setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END);
-        return builder.build();
+        // Gemini: cache fitted StaticLayout by text/width/size/locale/style so repeated frames reuse
+        String cacheKey = text + "|" + width + "|" + size + "|" + color + "|" + style + "|" + locale
+                + "|" + extraSpacing + "|" + singleLine + "|" + key.alignment;
+        return fragmentCache.memo(cacheKey, () -> {
+            TextPaint ink = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+            ink.setColor(color);
+            ink.setTextSize(size);
+            ink.setTypeface(Typeface.create("sans-serif", style));
+            ink.setTextLocale(locale);
+            Layout.Alignment alignment = switch (key.alignment) {
+                case CENTER -> Layout.Alignment.ALIGN_CENTER;
+                case RIGHT -> Layout.Alignment.ALIGN_OPPOSITE;
+                default -> Layout.Alignment.ALIGN_NORMAL;
+            };
+            StaticLayout.Builder builder = StaticLayout.Builder.obtain(text, 0, text.length(), ink, width)
+                    .setAlignment(alignment).setIncludePad(false).setLineSpacing(extraSpacing, 1f);
+            if (singleLine) builder.setMaxLines(1).setEllipsize(android.text.TextUtils.TruncateAt.END);
+            return builder.build();
+        });
     }
 
     private Shader shader(TextRegion region) {
@@ -666,15 +839,18 @@ final class ReadingOverlay extends View {
             patch.background = patch.baseBackground;
             patch.finalAt = patch.trustedAt;
             patch.exactAt = 0;
+            patch.usedEarly = false;
             patch.flowTop = Integer.MIN_VALUE;
+            patch.flowAt = 0;
             TextRegion region = patch.region;
             if (!region.fromImage) {
                 DirectPlacement.Source direct = patch.state.direct;
                 long trustedAt = patch.trustedAt;
                 if (direct != null && region.clip != null) {
                     long placedAt = trustedAt == Long.MAX_VALUE ? 0 : trustedAt;
-                    int dy = direct.correction(region.bounds.left, region.bounds.top, region.bounds.right,
-                            region.bounds.bottom, placedAt, drawSampleNanos);
+                    int dy = DirectPlacement.rigidCorrection(moving, direct.correction(
+                            region.bounds.left, region.bounds.top, region.bounds.right,
+                            region.bounds.bottom, placedAt, drawSampleNanos, moving));
                     if (dy != DirectPlacement.NO_SHIFT) {
                         drawRect.set(region.bounds);
                         drawRect.offset(0, dy);
@@ -683,6 +859,7 @@ final class ReadingOverlay extends View {
                                 patch.region = region.atPosition(drawRect, region.clip);
                                 patch.background = shader(patch.region);
                                 region = patch.region;
+                                patch.usedEarly = patch.state.earlyAt == direct.at();
                                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.DIRECT_DRAW_FOLLOW, 1);
                             }
                             trustedAt = direct.at();
@@ -730,14 +907,9 @@ final class ReadingOverlay extends View {
                 }
                 int gate = flowShift != VisualTrail.UNTRACKED ? FinalPlacement.SHOW : patch.state.evidence.check(
                         region.bounds.left, region.bounds.top, region.bounds.bottom, drawSampleNanos);
-                if (flowShift != VisualTrail.UNTRACKED) patch.finalAt = visualTrail.latestAt();
                 if (flowShift != VisualTrail.UNTRACKED && flowShift != 0) {
-                    drawRect.set(region.bounds);
-                    drawRect.offset(0, flowShift);
-                    patch.region = region.atPosition(drawRect, region.clip);
-                    patch.background = shader(patch.region);
-                    region = patch.region;
-                    patch.flowTop = region.bounds.top;
+                    patch.flowTop = region.bounds.top + flowShift;
+                    patch.flowAt = visualTrail.latestAt();
                 }
                 boolean changed = patch.state.evidence.reasonChanged(gate);
                 if (gate != FinalPlacement.SHOW) {
@@ -750,36 +922,31 @@ final class ReadingOverlay extends View {
                     // Keep the block. Hiding it here uncovers the English.
                 }
                 if (changed && gate == FinalPlacement.SHOW) DIAG.renderIssueSample(DiagnosticsRecorder.RenderIssue.FINAL_GATE_RECOVERED, 1);
-                if (!moving && ScrollFollow.current(settleStarted, drawSampleNanos, FinalPlacement.SETTLE_MS)
-                        && patch.state.last.nanos != 0) {
-                    if (patch.state.settleCycle != settleStarted) {
-                        patch.state.settleCycle = settleStarted;
-                        patch.state.settleY = patch.state.last.y;
-                    }
-                    int dy = FinalPlacement.correction(patch.state.settleY, region.bounds.top, settleStarted, drawSampleNanos);
-                    if (settleSafe(region, dy) && !patch.state.evidence.wouldBeFar(region.bounds.left,
-                            region.bounds.top + dy, region.bounds.bottom + dy, drawSampleNanos)) {
-                        drawRect.set(region.bounds);
-                        drawRect.offset(0, dy);
-                        patch.region = region.atPosition(drawRect, region.clip);
-                        patch.background = shader(patch.region);
-                        region = patch.region;
-                        settling = true;
-                        DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.SETTLE_FRAME, 1);
-                    }
-                }
             }
-            if (!moving && patch.state.visualEaseAt != 0 && patch.baseRegion.bounds.top == patch.state.visualEaseTo) {
-                int dy = FinalPlacement.correction(patch.state.visualEaseFrom, patch.state.visualEaseTo,
-                        patch.state.visualEaseAt, drawSampleNanos);
-                TextRegion target = patch.baseRegion;
-                if (settleSafe(target, dy)) {
-                    drawRect.set(target.bounds);
+            if (!moving) {
+                BlockState state = patch.state;
+                long stop = !region.fromImage && state.last.nanos != 0 ? settleStarted : 0;
+                if (patch.exactAt != 0) {
+                    // Once verified, do not resume either older easing path when this read expires.
+                    state.settleCycle = stop;
+                    state.settleY = region.bounds.top;
+                    if (state.visualEaseAt <= patch.exactAt) state.visualEaseAt = 0;
+                } else if (stop != 0 && state.settleCycle != stop) {
+                    state.settleCycle = stop;
+                    state.settleY = state.last.y;
+                }
+                int dy = FinalPlacement.chooseSettle(region.bounds.top, patch.exactAt, patch.finalAt,
+                        state.settleY, stop, state.visualEaseFrom, state.visualEaseTo, state.visualEaseAt,
+                        drawSampleNanos);
+                if (settleSafe(region, dy) && !state.evidence.wouldBeFar(region.bounds.left,
+                        region.bounds.top + dy, region.bounds.bottom + dy, drawSampleNanos)) {
+                    drawRect.set(region.bounds);
                     drawRect.offset(0, dy);
-                    patch.region = target.atPosition(drawRect, target.clip);
+                    patch.region = region.atPosition(drawRect, region.clip);
                     patch.background = shader(patch.region);
                     region = patch.region;
                     settling = true;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.SETTLE_FRAME, 1);
                 }
             }
             if (moving && !region.fromImage) {
@@ -792,6 +959,22 @@ final class ReadingOverlay extends View {
         // exactly once, then clip the resulting position, including at screen edges.
         if (moving) {
             motion.finish();
+            // Gemini: 打通预测与锚点闭环，记录 predictionErrorPx
+            lastPredDeltaY = motion.lastPredDeltaY();
+            if (motion.lastHasAnchor()) {
+                // Gemini: predictionError = pre-blend |yAnchor - yPred|, not post-blend remaining.
+                float preBlendPredY = motion.lastAnchorY() - motion.lastPredictionResidual();
+                DIAG.scroll(DiagnosticsRecorder.Phase.UNKNOWN, displayHz,
+                        Math.round(Math.abs(motion.lastPredictionResidual())),
+                        0, preBlendPredY, true, 0, motion.lastAnchorY(), 0, true);
+            } else if (motion.lastPredictedY() != 0 || lastPredDeltaY != 0) {
+                DIAG.scroll(DiagnosticsRecorder.Phase.UNKNOWN, displayHz, 0,
+                        0, motion.lastPredictedY(), false, 0, 0, 0, false);
+            }
+            if (motion.unverifiedReversals() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.UNVERIFIED_REVERSE_HELD, motion.unverifiedReversals());
+            if (motion.stationaryRepairs() > 0)
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.LOCAL_STATIONARY_REPAIR, motion.stationaryRepairs());
             if (motion.staggeredPages() > 0)
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.STAGGERED_PAIR, motion.staggeredPages());
             if (motion.relayPages() > 0)
@@ -806,14 +989,53 @@ final class ReadingOverlay extends View {
         for (Patch patch : patches) {
             TextRegion region = patch.region;
             if (moving && !region.fromImage) {
-                int dy = patch.state.motion.shown() - region.bounds.top;
+                // Gemini: per-page absolute closed loop offset on the drawn position
+                int target = patch.state.motion.drawY();
+                patch.finalAt = patch.state.motion.positionAt();
+                if (patch.state.motion.useFinalDirect(region.bounds.top, patch.exactAt, drawSampleNanos)) {
+                    target = region.bounds.top;
+                    patch.finalAt = patch.exactAt;
+                    patch.flowTop = Integer.MIN_VALUE;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FINAL_LOCAL_REPAIR, 1);
+                } else if (patch.flowAt != 0) {
+                    int optical = patch.flowTop;
+                    drawRect.set(region.bounds);
+                    drawRect.offset(0, optical - region.bounds.top);
+                    if (optical != target && patch.state.motion.acceptVisual(optical, patch.flowAt, drawSampleNanos)
+                            && region.clip != null && Rect.intersects(drawRect, region.clip)
+                            && Rect.intersects(drawRect, usableScreen)) {
+                        target = optical;
+                        patch.finalAt = patch.flowAt;
+                    } else {
+                        patch.flowTop = Integer.MIN_VALUE;
+                        if (optical != target) {
+                            DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_GATE_REJECTED, 1);
+                            if (Math.abs((long) optical - target) > ScrollMotion.MAX_VISUAL_RESIDUAL_PX)
+                                requestPriorityAnchor.accept(region);
+                        }
+                    }
+                }
+                int dy = target - region.bounds.top;
                 if (dy != 0) {
+                    // Neighbor checks may trust an exact rectangle only when
+                    // that is still the rectangle handed to the renderer.
+                    patch.exactAt = 0;
                     drawRect.set(region.bounds);
                     drawRect.offset(0, dy);
                     patch.region = region.atPosition(drawRect, region.clip);
                     patch.background = shader(patch.region);
                     region = patch.region;
                 }
+            }
+            if (moving && !region.fromImage && patch.state.evidence.contradictsFinal(
+                    region.bounds.left, region.bounds.top, region.bounds.bottom, patch.finalAt, drawSampleNanos)) {
+                requestPriorityAnchor.accept(region);
+                needEvidence = true;
+                frameFailed++;
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FINAL_SOURCE_CONTRADICTION, 1);
+                // No paint (including no mask) over an independently disproved
+                // position. Keep the row bound so validated peers can recover it.
+                continue;
             }
             patch.visibleSource.set(region.bounds);
             if (region.clip != null && !patch.visibleSource.intersect(region.clip)
@@ -847,7 +1069,18 @@ final class ReadingOverlay extends View {
         for (int i = 0; i < onScreen.size(); i++) {
             Patch patch = onScreen.get(i);
             patch.complexClip = false;
-            if (hasPaintableText(canvas, patch, i) && hasCoverableSource(canvas, patch)) {
+            if (patch.coverOnly) {
+                if (hasCoverableSource(canvas, patch)) {
+                    drawMask(canvas, patch);
+                } else {
+                    patch.plan.active = false;
+                    patch.mask = 0;
+                    frameFailed++;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.BLANK_MASK_AVOIDED, 1);
+                }
+                continue;
+            }
+            if (patch.plan.active && hasPaintableText(canvas, patch, i) && hasCoverableSource(canvas, patch)) {
                 drawMask(canvas, patch);
             } else {
                 // No standalone mask: preserve the original when no line can be read.
@@ -860,10 +1093,33 @@ final class ReadingOverlay extends View {
         }
         for (int i = 0; i < onScreen.size(); i++) {
             Patch patch = onScreen.get(i);
+            if (patch.coverOnly) continue;
+            patch.plan.hideIncomplete = patch.plan.active && patch.mask != 0
+                    && clippedInsideOriginalIsIncomplete(patch);
             if (patch.plan.active && patch.mask != 0) drawTranslation(canvas, patch, i);
             else if (patch.plan.active) {
-                frameFailed++;
-                patch.state.last.nanos = patch.state.previous.nanos = 0;
+                ApplyFailure.Reason why = patch.state.lastApplyFailure == ApplyFailure.Reason.NONE
+                        ? ApplyFailure.Reason.NO_ANCHOR : patch.state.lastApplyFailure;
+                if (ApplyFailure.shouldDefer(why) && patch.state.applyDeferSince == 0) {
+                    patch.state.applyDeferSince = android.os.SystemClock.uptimeMillis();
+                }
+                long nowMs = android.os.SystemClock.uptimeMillis();
+                if (ApplyFailure.keepPending(why, patch.state.applyDeferSince, nowMs)) {
+                    // Gemini: 短时等待/延迟重试，不立刻记 failedToApply
+                    waitingResults++;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.APPLY_DEFERRED, 1);
+                } else {
+                    // 异步译文到达时原节点已滚走
+                    if (patch.visibleSource.bottom < usableScreen.top
+                            || patch.visibleSource.top > usableScreen.bottom) {
+                        why = ApplyFailure.Reason.NODE_SCROLLED_AWAY;
+                        DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.NODE_SCROLLED_AWAY, 1);
+                    }
+                    frameFailed++;
+                    patch.state.lastApplyFailure = why;
+                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.POSITION_UNCERTAIN, 1);
+                    patch.state.last.nanos = patch.state.previous.nanos = 0;
+                }
             }
         }
         canvas.restoreToCount(checkpoint);
@@ -892,7 +1148,12 @@ final class ReadingOverlay extends View {
     }
 
     private void recordDraw(long started, boolean animating, int painted, int clips) {
-        boolean emitApply = animating || frameApplied > 0 || frameFailed + frameSkipped + waitingResults > 0
+        boolean stateChange = frameFailed > 0 || frameCorrected > 0;
+        boolean emitApply = diagSampling.shouldEmitDetail(
+                moving && !stateChange && Math.abs(lastPredDeltaY) < 40,
+                frameFailed, frameCorrected > 0, false,
+                Math.round(Math.abs(motion.lastPredictionResidual())))
+                || animating || frameApplied > 0 || frameFailed + frameSkipped + waitingResults > 0
                 && started - lastApplyEvent > 100_000_000L;
         DIAG.drawnFrame(frameId, frameApplied, frameFailed, frameSkipped, waitingResults, frameClipped,
                 frameCorrected, emitApply);
@@ -960,6 +1221,13 @@ final class ReadingOverlay extends View {
         }
     }
 
+    private static void clipNativeCard(Canvas canvas, DrawPlan plan, TextRegion region) {
+        if (plan.nativeCard) {
+            CardPlacement.Box card = region.card;
+            canvas.clipRect(card.left(), card.top(), card.right(), card.bottom());
+        }
+    }
+
     private void drawMask(Canvas canvas, Patch patch) {
         TextRegion region = patch.region;
         Rect box = region.bounds;
@@ -967,9 +1235,10 @@ final class ReadingOverlay extends View {
         patch.mask = 0;
         patch.complexClip = false;
         if (region.clip != null) canvas.clipRect(region.clip);
+        clipNativeCard(canvas, patch.plan, region);
         sourceMask.set(region.cover);
         if (patch.rightMaskExtension > 0) {
-            int right = Math.min(box.right + patch.rightMaskExtension, patch.column.right());
+            int right = Math.min(box.right + patch.rightMaskExtension, patch.plan.columnRight);
             if (right > sourceMask.right) {
                 sourceMask.right = right;
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.MASK_LANE_EXTENDED, 1);
@@ -978,16 +1247,23 @@ final class ReadingOverlay extends View {
         // Glyph ink is often inset from the line box. Cover the whole tracked
         // rectangle, with a little padding, so English does not show at the edges
         // or in the seam to the next block. The loops below still clip neighbors.
-        int columnLeft = patch.column.left();
-        int columnRight = patch.column.right();
+        int columnLeft = patch.plan.columnLeft;
+        int columnRight = patch.plan.columnRight;
         CoverGeometry.padToBounds(sourceMask,
                 Math.min(box.left, columnLeft), box.top,
                 Math.max(box.right, columnRight), box.bottom,
                 Math.max(2, Math.round(2 * density)));
-        // The translation can be taller than a short node. Cover that ink too,
-        // up to the next paragraph, so the last English lines are not left showing.
-        int coverBottom = Math.max(box.bottom, patch.plan.bottom);
-        if (coverBottom > sourceMask.bottom) sourceMask.bottom = coverBottom;
+        // region.cover plus padToBounds deliberately extend past the node so the
+        // original's edge does not show. Never shrink the mask below that padded cover.
+        sourceMask.bottom = maskBottomKeepingCover(sourceMask.bottom, region.cover.bottom);
+        if (patch.plan.nativeCard) {
+            // Ink and mask share the same measured slot; never recreate the entire card background.
+            if (!sourceMask.intersect(region.card.left(), region.card.top(), region.card.right(),
+                    region.card.bottom())) {
+                canvas.restoreToCount(layer);
+                return;
+            }
+        }
         int obstacle = obstacleTop(sourceMask.left, sourceMask.top, sourceMask.right, sourceMask.bottom);
         if (obstacle < sourceMask.bottom) sourceMask.bottom = Math.max(sourceMask.top, obstacle);
         if (!box.equals(sourceMask)) {
@@ -1020,16 +1296,98 @@ final class ReadingOverlay extends View {
         canvas.restoreToCount(layer);
     }
 
+    private Patch coverWhileWaiting(TextRegion region, BlockState state, long nanos,
+                                      List<TextRegion> regions, boolean compare, long trustedAt) {
+        ColumnPlan plan = chooseColumn(region, state, nanos, regions, compare);
+        ReadingColumn.Span column = plan.lane();
+        if (column.width() < 9 * density && region.bounds.width() >= 9 * density) {
+            column = new ReadingColumn.Span(region.bounds.left, region.bounds.right);
+        }
+        return Patch.coverPending(region, shader(region), state, trustedAt, column, plan.rightMaskExtension());
+    }
+
+    private void planCoverOnly(Patch patch) {
+        TextRegion region = patch.region;
+        Rect box = region.bounds;
+        DrawPlan plan = patch.plan;
+        int visibleBottom = region.clip == null ? usableScreen.bottom : Math.min(usableScreen.bottom, region.clip.bottom);
+        int visibleTop = region.clip == null ? usableScreen.top : Math.max(usableScreen.top, region.clip.top);
+        plan.layout = null;
+        plan.fit = null;
+        plan.variant = -1;
+        plan.baseTop = box.top;
+        plan.left = box.left;
+        plan.right = box.right;
+        plan.translationTop = box.top;
+        plan.translationBottom = box.bottom;
+        plan.top = box.top;
+        plan.offset = 0;
+        plan.bottom = box.bottom;
+        plan.visibleTop = visibleTop;
+        plan.visibleBottom = visibleBottom;
+        plan.tail = false;
+        plan.inkTop = box.top;
+        plan.inkBottom = box.bottom;
+        plan.pitch = Math.max(1, Math.round(region.lineHeight));
+        plan.clipTop = box.top;
+        plan.run = 0;
+        plan.rhythmic = false;
+        plan.bottomAnchored = false;
+        plan.columnLeft = patch.column.left();
+        plan.columnRight = patch.column.right();
+        plan.nativeCard = false;
+        plan.paintBottom = box.bottom;
+        plan.active = true;
+    }
+
+    /** Unit-testable: an unready block must cover the original bounds instead of leaving English. */
+    static boolean coversUnreadyOriginal(boolean translationReady, boolean hasPriorPatch, boolean coverOnlyPatch) {
+        if (translationReady) return true;
+        return hasPriorPatch || coverOnlyPatch;
+    }
+
+    /**
+     * Horizontal span for laying out and drawing the translation: the column intersected
+     * with the original box. Never wider than the box; a narrower constrained column is kept.
+     */
+    static int[] translationSpan(int columnLeft, int columnRight, int boxLeft, int boxRight) {
+        int left = Math.max(columnLeft, boxLeft);
+        int right = Math.min(columnRight, boxRight);
+        if (right <= left) return new int[] {boxLeft, boxRight};
+        return new int[] {left, right};
+    }
+
+    /** Unit-testable: the mask bottom never shrinks below the padded original cover. */
+    static int maskBottomKeepingCover(int paddedMaskBottom, int coverBottom) {
+        return Math.max(paddedMaskBottom, coverBottom);
+    }
+
+    /** Unit-testable: presented translation ink must stay inside the original box. */
+    static boolean translationInsideOriginal(int inkTop, int inkBottom, int boxTop, int boxBottom) {
+        return inkTop >= boxTop && inkBottom <= boxBottom;
+    }
+
     private void planTranslation(Patch patch) {
         TextRegion region = patch.region;
         Rect box = region.bounds;
+        if (patch.coverOnly) {
+            planCoverOnly(patch);
+            return;
+        }
         BlockState state = patch.state;
         boolean freeze = patch.signature != null && patch.signature.equals(state.paintedKey)
                 && ReadingFrame.samePresentation(state.paintedAt, drawSampleNanos);
         Fitted fitted = freeze ? state.paintedFit : patch.fitted;
         ReadingColumn.Span columnSpan = patch.column;
-        wideTextBox.set(columnSpan.left(), box.top, columnSpan.right(), box.bottom);
-        Rect textBox = wideTextBox;
+        boolean nativeCard = region.card != null && fitted.original == null;
+        int horizontalShift = nativeCard ? box.left - patch.columnSourceLeft : 0;
+        wideTextBox.set(columnSpan.left() + horizontalShift, box.top,
+                columnSpan.right() + horizontalShift, box.bottom);
+        // Translation placement uses the column limited to the original box. The wide
+        // column stays on the plan for the mask only.
+        int[] span = translationSpan(wideTextBox.left, wideTextBox.right, box.left, box.right);
+        Rect textBox = translationTextBox;
+        textBox.set(span[0], box.top, span[1], box.bottom);
         int bottom = box.bottom;
         int visibleBottom = region.clip == null ? usableScreen.bottom : Math.min(usableScreen.bottom, region.clip.bottom);
         int visibleTop = region.clip == null ? usableScreen.top : Math.max(usableScreen.top, region.clip.top);
@@ -1038,16 +1396,16 @@ final class ReadingOverlay extends View {
         // Layout height includes font descender and line spacing. Select by actual ink and
         // stable native paragraph height, not by how much happens to be on screen.
         int availableInk = Math.max(0, box.bottom - OriginalColumn.translationTop(box.top, topInset, region.lineHeight, 0));
-        // A one-line excerpt ("…") leaves the rest of the English showing.
-        // Use the full translation and clip it on line boundaries instead.
+        // Prefer compact/tiny/concise so glyphs stay inside the original text area.
+        int excerptInk = inkHeight(fitted, fitted.excerpt);
         int variant = freeze && state.paintedVariant != 3 ? state.paintedVariant : fitted.original == null
                 ? ReadingFrame.layoutVariant(availableInk, inkHeight(fitted, fitted.layout),
-                        inkHeight(fitted, fitted.small), inkHeight(fitted, fitted.tiny), 0)
+                        inkHeight(fitted, fitted.small), inkHeight(fitted, fitted.tiny), excerptInk)
                 : 0;
         presentedLayout = switch (variant) {
-            case 1 -> fitted.small;
-            case 2 -> fitted.tiny;
-            case 3 -> fitted.excerpt;
+            case 1 -> fitted.small != null ? fitted.small : fitted.layout;
+            case 2 -> fitted.tiny != null ? fitted.tiny : fitted.small != null ? fitted.small : fitted.layout;
+            case 3 -> fitted.excerpt != null ? fitted.excerpt : fitted.layout;
             default -> fitted.layout;
         };
         if (freeze && fitted != patch.fitted) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.WRAP_HELD, 1);
@@ -1058,20 +1416,28 @@ final class ReadingOverlay extends View {
                 region.lineHeight, fitted.inkFor(presentedLayout));
         int prefix = fitted.original == null ? 0 : fitted.original.getHeight() + fitted.gap;
         int inkEnd = naturalTop + prefix + fitted.lastInkFor(presentedLayout);
-        // The node box is often shorter than the paragraph on screen. Extend the
-        // mask and the text down through that gap, and stop at the next block.
-        if (fitted.original == null && !region.fromImage && inkEnd > box.bottom) {
-            int limit = visibleBottom;
-            for (Rect neighbor : surroundingText) limit = overflowBottom(textBox, neighbor, limit);
-            for (Patch other : onScreen) limit = overflowBottom(textBox, other.region.bounds, limit);
-            for (Rect neighbor : protectedAreas) limit = overflowBottom(textBox, neighbor, limit);
-            for (Rect neighbor : otherWindows) limit = overflowBottom(textBox, neighbor, limit);
-            int seam = Math.max(160, Math.round(region.lineHeight * 3));
-            bottom = ReadingFrame.extendedBottom(box.bottom, inkEnd, limit, seam);
-        }
+        // Keep translation and mask inside the original text area; do not spill downward.
+        bottom = box.bottom;
 
+        boolean cardFits = true;
+        if (nativeCard) {
+            int gap = Math.max(1, Math.round(3 * density));
+            int left = textBox.left + fitted.padding + offset;
+            int right = left + presentedLayout.getWidth();
+            int ceiling = region.card.bottom();
+            int floor = ceiling - Math.min(gap, Math.max(0, ceiling - box.bottom));
+            for (Rect other : surroundingText) floor = reserveCardBottom(left, right, box, floor, other, gap);
+            for (Rect other : protectedAreas) floor = reserveCardBottom(left, right, box, floor, other, gap);
+            for (Rect other : otherWindows) floor = reserveCardBottom(left, right, box, floor, other, gap);
+            for (Patch other : onScreen) if (other != patch)
+                floor = reserveCardBottom(left, right, box, floor, other.region.bounds, gap);
+            bottom = Math.min(floor, Math.max(box.bottom, inkEnd));
+            cardFits = region.card.left() <= left && right <= region.card.right()
+                    && CardPlacement.fits(naturalTop + fitted.inkFor(presentedLayout), inkEnd, floor);
+            if (!cardFits) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.NATIVE_CARD_NO_ROOM, 1);
+        }
         int origin = ReadingFrame.translationOrigin(naturalTop + prefix, presentedLayout.getHeight(), box.top,
-                box.bottom, visibleTop, visibleBottom, !region.fromImage && fitted.original == null);
+                box.bottom, visibleTop, visibleBottom, !nativeCard && !region.fromImage && fitted.original == null);
         DrawPlan plan = patch.plan;
         plan.layout = presentedLayout;
         plan.fit = fitted;
@@ -1094,11 +1460,26 @@ final class ReadingOverlay extends View {
         plan.run = 0;
         plan.rhythmic = false;
         plan.bottomAnchored = false;
-        plan.active = true;
+        plan.columnLeft = wideTextBox.left;
+        plan.columnRight = wideTextBox.right;
+        plan.textLeft = textBox.left;
+        plan.textRight = textBox.right;
+        plan.nativeCard = nativeCard;
+        plan.active = !nativeCard || cardFits;
+    }
+
+    private static int reserveCardBottom(int left, int right, Rect source, int limit, Rect other, int gap) {
+        return CardPlacement.reserveBottom(left, right, source.top, source.bottom, limit,
+                other.left, other.top, other.right, other.bottom, gap);
     }
 
     private static int inkHeight(Fitted fit, StaticLayout layout) {
         return layout == null ? 0 : ReadingFrame.inkHeight(layout.getHeight(), fit.inkFor(layout), fit.lastInkFor(layout));
+    }
+
+    /** After the finger lifts, do not walk paragraph gaps while the eye is still judging the stop. */
+    private boolean rhythmHeld(long now) {
+        return settleStarted != 0 && now >= settleStarted && now - settleStarted < 220_000_000L;
     }
 
     private void applyOneLineRhythm() {
@@ -1115,7 +1496,8 @@ final class ReadingOverlay extends View {
             DrawPlan plan = patch.plan;
             TextRegion region = patch.region;
             Rect box = region.bounds;
-            if (region.fromImage || plan.fit.original != null
+            if (patch.coverOnly || plan.fit == null || plan.layout == null
+                    || plan.nativeCard || region.fromImage || plan.fit.original != null
                     || !ReadingFrame.hasVisibleTranslation(plan.translationTop, plan.layout.getHeight(),
                             Math.max(plan.clipTop, plan.visibleTop), Math.min(plan.bottom, plan.visibleBottom))) {
                 previous = null;
@@ -1127,9 +1509,21 @@ final class ReadingOverlay extends View {
                 int roomBelow = Math.max(0, Math.min(box.bottom, plan.visibleBottom) - plan.translationBottom);
                 shift = ParagraphRhythm.oneLineOffset(prior.inkBottom, prior.pitch, plan.inkTop, plan.inkBottom,
                         plan.visibleTop, plan.visibleBottom, roomBelow);
-                if (shift != ParagraphRhythm.SEPARATE && !ParagraphRhythm.nearOriginal(shift, plan.pitch)) {
-                    DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CROSS_PARAGRAPH_JUMP_BLOCKED, 1);
-                    shift = ParagraphRhythm.SEPARATE;
+                if (shift != ParagraphRhythm.SEPARATE) {
+                    // Gemini reply 4: 容器校验 + 动态容差，软跟随 vs 硬拦截
+                    boolean sameContainer = previous.region.group != 0 && previous.region.group == patch.region.group;
+                    JumpTolerance.Decision jump = JumpTolerance.decide(
+                            sameContainer, true, shift, plan.pitch, box.height(), lastPredDeltaY,
+                            plan.inkTop + shift >= plan.visibleTop - JumpTolerance.paragraphMarginPx(box.height())
+                                    && plan.inkBottom + shift <= plan.visibleBottom + JumpTolerance.paragraphMarginPx(box.height()),
+                            Integer.signum(shift) == 0 || Integer.signum(shift) == Integer.signum(Math.round(lastPredDeltaY)));
+                    if (jump == JumpTolerance.Decision.HARD_BLOCK) {
+                        DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CROSS_PARAGRAPH_JUMP_BLOCKED, 1);
+                        shift = ParagraphRhythm.SEPARATE;
+                    } else if (jump == JumpTolerance.Decision.SOFT_FOLLOW) {
+                        int capped = JumpTolerance.softStep(0, shift, JumpTolerance.fastTolerancePx(plan.pitch, lastPredDeltaY));
+                        shift = capped;
+                    }
                 }
                 if (shift != ParagraphRhythm.SEPARATE
                         && !rhythmClear(previous, patch, shift, prior.run)) shift = ParagraphRhythm.SEPARATE;
@@ -1139,11 +1533,12 @@ final class ReadingOverlay extends View {
                     patch.state.rhythmicTextHeight = plan.layout.getHeight();
                 }
             }
-            // While scrolling, keep the Chinese on the mask. A paragraph-gap
-            // shift during motion uncovers English and then snaps at the boundary.
-            int desired = moving || shift == ParagraphRhythm.SEPARATE ? 0 : shift;
-            int step = moving ? Math.max(2, plan.pitch / 10) : Math.max(8, plan.pitch / 2);
-            int eased = ParagraphRhythm.easedShift(patch.state.rhythmOffset, desired, step);
+            // While scrolling, and for a short hold after the finger lifts, keep the
+            // Chinese on the mask. Easing the paragraph gap across those frames is the
+            // creep that makes a stopped page look like it is still settling.
+            boolean holdOnMask = moving || rhythmHeld(drawSampleNanos);
+            int step = Math.max(8, plan.pitch / 2);
+            int eased = ParagraphRhythm.weldedOffset(holdOnMask, patch.state.rhythmOffset, shift, step);
             patch.state.rhythmOffset = eased;
             if (eased != 0) applyRhythmOffset(plan, eased);
             if (shift == ParagraphRhythm.SEPARATE && eased == 0) {
@@ -1200,9 +1595,16 @@ final class ReadingOverlay extends View {
         for (int i = first; i < end; i++) {
             Patch p = readingOrder.get(i);
             DrawPlan plan = p.plan;
-            if (!ParagraphRhythm.nearOriginal(plan.translationTop + shift - plan.baseTop, plan.pitch)) {
+            int runDisp = plan.translationTop + shift - plan.baseTop;
+            JumpTolerance.Decision runJump = JumpTolerance.decide(
+                    true, true, runDisp, plan.pitch, nativeTail.height(), lastPredDeltaY,
+                    plan.translationBottom + shift <= plan.visibleBottom, true);
+            if (runJump == JumpTolerance.Decision.HARD_BLOCK) {
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CROSS_PARAGRAPH_JUMP_BLOCKED, 1);
                 return;
+            }
+            if (runJump == JumpTolerance.Decision.SOFT_FOLLOW) {
+                shift = JumpTolerance.softStep(0, shift, JumpTolerance.fastTolerancePx(plan.pitch, lastPredDeltaY));
             }
             if (plan.translationBottom + shift > plan.visibleBottom
                     || plan.inkBottom + shift <= plan.visibleTop
@@ -1280,10 +1682,17 @@ final class ReadingOverlay extends View {
         TextRegion region = patch.region;
         Rect box = region.bounds;
         if (region.clip != null) canvas.clipRect(region.clip);
+        clipNativeCard(canvas, patch.plan, region);
         Rect textBox = wideTextBox;
-        textBox.set(patch.column.left(), patch.plan.clipTop, patch.column.right(), patch.plan.bottom);
-        int bottom = patch.plan.bottom;
-        canvas.clipRect(textBox.left, textBox.top, textBox.right, bottom);
+        // Translation glyphs stay inside the original text area. Rhythm may move text,
+        // but the clip never opens above the original top or below the original bottom.
+        int bottom = Math.min(box.bottom, effectiveTranslationClipBottom(patch.plan.bottom, patch.plan.paintBottom));
+        int clipTop = Math.max(patch.plan.clipTop, box.top);
+        // Glyphs are also clipped to the original left and right edges.
+        int glyphLeft = Math.max(patch.plan.textLeft, box.left);
+        int glyphRight = Math.min(patch.plan.textRight, box.right);
+        textBox.set(patch.plan.columnLeft, clipTop, patch.plan.columnRight, bottom);
+        canvas.clipRect(glyphLeft, clipTop, glyphRight, bottom);
         // Fast scroll can bring a new neighbor into an already widened lane.
         // Clip only its intersecting extra strips; never cover unrelated content to widen.
         for (Rect neighbor : surroundingText) {
@@ -1327,7 +1736,8 @@ final class ReadingOverlay extends View {
     private boolean hasPaintableText(Canvas canvas, Patch patch, int index) {
         DrawPlan plan = patch.plan;
         int limitTop = Math.max(plan.clipTop, plan.visibleTop);
-        int limitBottom = Math.min(plan.bottom, plan.visibleBottom);
+        plan.paintBottom = readableBottom(plan);
+        int limitBottom = plan.paintBottom;
         if (!ReadingFrame.hasVisibleTranslation(plan.inkTop, plan.inkBottom - plan.inkTop, limitTop, limitBottom))
             return false;
         // Common case: a text rect fully inside its clip and with no overlapping known UI
@@ -1335,11 +1745,11 @@ final class ReadingOverlay extends View {
         boolean inspect = plan.translationTop < limitTop || plan.translationBottom > limitBottom
                 || plan.left < patch.region.bounds.left || plan.right > patch.region.bounds.right;
         for (Rect area : protectedAreas) if (touchesPlan(area, plan)) {
-            if (coversVisiblePlan(area, plan, limitTop, limitBottom)) return false;
+            if (plan.nativeCard || coversVisiblePlan(area, plan, limitTop, limitBottom)) return false;
             inspect = true;
         }
         for (Rect area : otherWindows) if (touchesPlan(area, plan)) {
-            if (coversVisiblePlan(area, plan, limitTop, limitBottom)) return false;
+            if (plan.nativeCard || coversVisiblePlan(area, plan, limitTop, limitBottom)) return false;
             inspect = true;
         }
         if (!inspect) for (int i = 0; i < index; i++)
@@ -1350,6 +1760,7 @@ final class ReadingOverlay extends View {
             return true;
         int layer = canvas.save();
         clipTranslation(canvas, patch, index);
+        clipReadableTranslation(canvas, plan);
         boolean visible = false;
         if (canvas.getClipBounds(canvasClip)) {
             // A paragraph rectangle may intersect the viewport even when the only visible
@@ -1378,6 +1789,59 @@ final class ReadingOverlay extends View {
         return visible;
     }
 
+    /** Gemini soft expansion: clip/draw bottom may exceed plan.bottom up to paintBottom. */
+    static int effectiveTranslationClipBottom(int planBottom, int paintBottom) {
+        return paintBottom > planBottom ? paintBottom : planBottom;
+    }
+
+    /** Clip bottom stays inside the planned original text area (no spill past planBottom). */
+    static int softExpandedBottom(int planBottom, int visibleBottom, int translationBottom) {
+        return Math.min(planBottom, visibleBottom);
+    }
+
+    /**
+     * When the original area itself cuts the translation (not the viewport edge while scrolling),
+     * the visible whole lines must form a complete sentence or clear clause. Otherwise the
+     * translation is not drawn and the mask keeps the original covered.
+     */
+    private boolean clippedInsideOriginalIsIncomplete(Patch patch) {
+        DrawPlan plan = patch.plan;
+        if (plan.layout == null || plan.fit == null || plan.fit.original != null || patch.region.fromImage) return false;
+        Rect box = patch.region.bounds;
+        int limit = Math.min(box.bottom, plan.paintBottom);
+        if (plan.visibleBottom < box.bottom && plan.visibleBottom <= limit) return false;
+        if (plan.inkBottom <= limit && plan.translationBottom <= limit) return false;
+        StaticLayout lines = plan.layout;
+        String text = lines.getText().toString();
+        int visibleEnd = 0;
+        for (int line = 0; line < lines.getLineCount(); line++) {
+            int lineBottom = plan.translationTop + lines.getLineBottom(line);
+            int inkBottom = Math.min(lineBottom, plan.translationTop + plan.fit.lastInkFor(lines));
+            if (lineBottom > limit && inkBottom > limit) break;
+            visibleEnd = lines.getLineEnd(line);
+        }
+        if (visibleEnd <= 0) return true;
+        String visible = text.substring(0, Math.min(visibleEnd, text.length()));
+        return !TranslationExcerpt.visibleLinesAreComplete(text, visible);
+    }
+
+    private int readableBottom(DrawPlan plan) {
+        int start = plan.translationTop, end = plan.translationBottom;
+        // Gemini: 高度不足时允许适度扩展到视口底，按 viewport 软裁剪而非严格原节点高度
+        int expanded = softExpandedBottom(plan.bottom, plan.visibleBottom, end);
+        int available = obstacleTop(plan.left, start, plan.right, expanded);
+        if (available <= start || available >= end || plan.layout.getLineCount() == 0)
+            return ReadingFrame.paintBottom(start, end, available, start, start);
+        int line = plan.layout.getLineForVertical(available - start - 1);
+        return ReadingFrame.paintBottom(start, end, available,
+                start + plan.layout.getLineTop(line), start + plan.layout.getLineBottom(line));
+    }
+
+    private static void clipReadableTranslation(Canvas canvas, DrawPlan plan) {
+        if (plan.paintBottom < plan.translationBottom)
+            canvas.clipRect(plan.left - 8, plan.top, plan.right + 8, plan.paintBottom);
+    }
+
     private static boolean coversVisiblePlan(Rect area, DrawPlan plan, int top, int bottom) {
         return area.contains(plan.left, Math.max(top, plan.translationTop), plan.right,
                 Math.min(bottom, plan.translationBottom));
@@ -1393,6 +1857,7 @@ final class ReadingOverlay extends View {
         DrawPlan plan = patch.plan;
         int layer = canvas.save();
         clipTranslation(canvas, patch, index);
+        clipReadableTranslation(canvas, plan);
         Fitted fitted = plan.fit;
         StaticLayout presentedLayout = plan.layout;
         int left = plan.left, top = plan.top, offset = plan.offset, bottom = plan.bottom;
@@ -1411,6 +1876,7 @@ final class ReadingOverlay extends View {
             break;
         }
         boolean didApply = text != 0 && patch.mask != 0;
+        if (didApply && plan.nativeCard) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.NATIVE_CARD_PAINTED, 1);
         boolean windowClipped = false;
         for (Rect area : otherWindows) if (area.left < left + presentedLayout.getWidth() && area.right > left
                 && area.top < translationBottom && area.bottom > translationTop) {
@@ -1430,33 +1896,33 @@ final class ReadingOverlay extends View {
             }
         }
         boolean viewportClipsInk = plan.inkTop < visibleTop || plan.inkBottom > visibleBottom;
-        boolean heightClipsInk = plan.inkTop < plan.clipTop || plan.inkBottom > bottom;
+        boolean heightClipsInk = plan.inkTop < plan.clipTop || plan.inkBottom > plan.paintBottom;
         boolean widthClipsLayout = (clipFlags & 32) != 0 && !patch.complexClip
                 && left >= usableScreen.left && plan.right <= usableScreen.right;
         if (viewportClipsInk) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CLIP_VIEWPORT, 1);
         if (heightClipsInk) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CLIP_LAYOUT_HEIGHT, 1);
         if (widthClipsLayout) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CLIP_LAYOUT_WIDTH, 1);
         if (patch.complexClip) DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.CLIP_OBSTRUCTION, 1);
+        // Gemini: 按视口软裁剪；区分「挂载但被裁剪」与真正无法挂载
         boolean truncated = viewportClipsInk || heightClipsInk || (clipFlags & 32) != 0 || patch.complexClip || !didApply;
-        int linePitch = plan.pitch > 0 ? plan.pitch : Math.max(1, presentedLayout.getHeight());
-        int limit = Math.min(bottom, visibleBottom);
-        int obstacle = obstacleTop(left, translationTop, left + presentedLayout.getWidth(), limit);
-        if (obstacle < limit) limit = obstacle;
-        int fullBottom = ReadingFrame.fullLineBottom(translationTop, linePitch, limit);
-        if (fullBottom < translationBottom) canvas.clipRect(left - 8, top, left + presentedLayout.getWidth() + 8,
-                Math.max(top, fullBottom));
-        canvas.translate(patch.column.left() + fitted.padding, top);
+        if (didApply && truncated) {
+            patch.state.lastApplyFailure = ApplyFailure.Reason.MOUNTED_BUT_CLIPPED;
+            DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.APPLY_MOUNTED_CLIPPED, 1);
+        }
+        canvas.translate(plan.textLeft + fitted.padding, top);
         if (fitted.original != null) {
             fitted.original.getPaint().setColor(Color.luminance(region.background) > 0.3f
                     ? 0xff595959 : 0xffc5c5c5);
             fitted.original.draw(canvas);
             canvas.translate(0, fitted.original.getHeight() + fitted.gap);
         }
-        presentedLayout.getPaint().setColor(region.foreground);
-        canvas.save();
-        canvas.translate(offset, 0);
-        presentedLayout.draw(canvas);
-        canvas.restore();
+        if (!plan.hideIncomplete) {
+            presentedLayout.getPaint().setColor(region.foreground);
+            canvas.save();
+            canvas.translate(offset, 0);
+            presentedLayout.draw(canvas);
+            canvas.restore();
+        }
         if (fitted.brief != null) {
             canvas.translate(0, presentedLayout.getHeight() + fitted.gap);
             fitted.brief.getPaint().setColor(region.foreground);
@@ -1480,6 +1946,11 @@ final class ReadingOverlay extends View {
                 patch.state.paintedAt = drawSampleNanos;
             }
             frameApplied++;
+            if (patch.usedEarly && patch.exactAt != 0 && patch.finalAt == patch.exactAt
+                    && patch.state.earlyAt == patch.exactAt) {
+                patch.state.earlyAt = 0;
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ANCHOR_EARLY_PAINTED, 1);
+            }
             if (patch.flowTop != Integer.MIN_VALUE && patch.flowTop == patch.region.bounds.top) {
                 flowPainted++;
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.FLOW_DRAW_FOLLOW, 1);
@@ -1509,13 +1980,21 @@ final class ReadingOverlay extends View {
                 | (patch.region.fromImage ? 8 : 0) | clipFlags
                 | (moving && !patch.region.fromImage && state.motion.recovered() ? 1024 : 0);
         if (state.relocation) frameCorrected++;
-        if (frameApplied == 1 || state.relocation || last.mask != patch.mask || last.text != text || last.flags != flags
-                || drawSampleNanos - state.eventAt > 250_000_000L) {
-            ScrollMotion.Row row = moving && !patch.region.fromImage ? state.motion : null;
-            DIAG.positionedBlock(frameId, state.id, patch.region.bounds.top, delta, patch.mask, text, flags,
-                    row == null ? Long.MIN_VALUE : row.originY(), row == null ? 0 : row.contentY(),
-                    coordinates.overlayRect(), coordinates.viewportRect(), patch.region.group,
-                    patch.region.clip == null ? 0 : packed(patch.region.clip));
+        boolean blockChanged = frameApplied == 1 || state.relocation || last.mask != patch.mask
+                || last.text != text || last.flags != flags
+                || drawSampleNanos - state.eventAt > 250_000_000L;
+        // Gemini: 平滑滚动时对高频 B 采样（每 8 帧），状态突变时记全量；不推进帧级 DiagSampling
+        boolean emitBlock = blockChanged && (state.relocation || truncated || frameFailed > 0
+                || (delta != Long.MIN_VALUE && Math.abs(delta) >= DiagSampling.SCROLL_ERROR_THRESHOLD_PX)
+                || (frameId & (DiagSampling.SMOOTH_SAMPLE_EVERY - 1)) == 0);
+        if (blockChanged) {
+            if (emitBlock) {
+                ScrollMotion.Row row = moving && !patch.region.fromImage ? state.motion : null;
+                DIAG.positionedBlock(frameId, state.id, patch.region.bounds.top, delta, patch.mask, text, flags,
+                        row == null ? Long.MIN_VALUE : row.originY(), row == null ? 0 : row.contentY(),
+                        coordinates.overlayRect(), coordinates.viewportRect(), patch.region.group,
+                        patch.region.clip == null ? 0 : packed(patch.region.clip));
+            }
             state.eventAt = drawSampleNanos;
         }
         state.relocation = false;
@@ -1558,41 +2037,54 @@ final class ReadingOverlay extends View {
         }
     }
     private static final class DrawPlan {
+        int paintBottom;
         StaticLayout layout;
         Fitted fit;
-        int variant, baseTop;
+        int variant, baseTop, columnLeft, columnRight, textLeft, textRight;
         int left, right, top, offset, bottom, visibleTop, visibleBottom, translationTop, translationBottom;
         int inkTop, inkBottom, pitch, clipTop, run;
-        boolean active, tail, rhythmic, bottomAnchored;
+        boolean active, tail, rhythmic, bottomAnchored, nativeCard;
+        boolean hideIncomplete;
     }
     private static final class Patch {
         final DrawPlan plan = new DrawPlan();
         final Rect visibleSource = new Rect();
-        long exactAt, finalAt;
+        long exactAt, finalAt, flowAt;
         int flowTop;
         TextRegion baseRegion;
         TextRegion region;
         final Fitted fitted;
+        final boolean coverOnly;
         Shader baseBackground;
         Shader background;
         final BlockState state;
         long trustedAt;
         final ReadingColumn.Span column;
-        final int rightMaskExtension;
+        final int rightMaskExtension, columnSourceLeft;
         final PresentedKey signature;
         long mask;
-        boolean complexClip;
+        boolean complexClip, usedEarly;
         Patch(TextRegion region, Fitted fitted, Shader background, BlockState state, long trustedAt,
               ReadingColumn.Span column, int rightMaskExtension, PresentedKey signature) {
+            this(region, fitted, background, state, trustedAt, column, rightMaskExtension, signature, false);
+        }
+        static Patch coverPending(TextRegion region, Shader background, BlockState state, long trustedAt,
+                                  ReadingColumn.Span column, int rightMaskExtension) {
+            return new Patch(region, null, background, state, trustedAt, column, rightMaskExtension, null, true);
+        }
+        private Patch(TextRegion region, Fitted fitted, Shader background, BlockState state, long trustedAt,
+                      ReadingColumn.Span column, int rightMaskExtension, PresentedKey signature, boolean coverOnly) {
             this.baseRegion = region;
             this.region = region;
             this.fitted = fitted;
+            this.coverOnly = coverOnly;
             this.baseBackground = background;
             this.background = background;
             this.state = state;
             this.trustedAt = trustedAt;
             this.column = column;
             this.rightMaskExtension = rightMaskExtension;
+            this.columnSourceLeft = region.bounds.left;
             this.signature = signature;
         }
     }
