@@ -529,6 +529,51 @@ public class GeminiScrollAdviceTest {
                 1L, predictionErrorSamples() - before);
     }
 
+    @Test public void staggeredTwoRowFlingIsNotSwallowedByPrematureLocalRepair() {
+        final long MS = 1_000_000L;
+        ScrollMotion motion = new ScrollMotion();
+        ScrollMotion.Row a = new ScrollMotion.Row(), b = new ScrollMotion.Row();
+        motion.begin(100 * MS, 120);
+        motion.add(a, 7, 1090, 100 * MS, true);
+        motion.add(b, 7, 184, 100 * MS, true);
+        motion.finish();
+
+        // Frame 2: row a jumps +451px while peer b has no fresh stationary witness yet.
+        a.original(1541, 116 * MS);
+        motion.begin(116 * MS, 120);
+        motion.add(a, 7, 1541, 116 * MS, true);
+        motion.add(b, 7, 184, 100 * MS, false);
+        motion.finish();
+        assertFalse("must not locally rewrite row a without a fresh stationary peer",
+                a.useFinalDirect(1541, 116 * MS, 116 * MS));
+
+        // Frame 3: peer b arrives one frame later with the same +451px displacement.
+        b.original(635, 132 * MS);
+        motion.begin(132 * MS, 120);
+        motion.add(a, 7, 1541, 116 * MS, false);
+        motion.add(b, 7, 635, 132 * MS, true);
+        motion.finish();
+        assertEquals("recoverFling must move the shared page when both rows agree", 1, motion.flingPages());
+        assertEquals(1541, a.shown());
+        assertEquals(635, b.shown());
+        assertEquals(a.originY(), b.originY());
+    }
+
+    @Test public void singleRowPageStillAllowsFinalLocalRepair() {
+        final long MS = 1_000_000L;
+        ScrollMotion motion = new ScrollMotion();
+        ScrollMotion.Row solo = new ScrollMotion.Row();
+        motion.begin(100 * MS, 120);
+        motion.add(solo, 8, 500, 100 * MS, true);
+        motion.finish();
+
+        motion.begin(116 * MS, 120);
+        motion.add(solo, 8, 900, 116 * MS, true);
+        motion.finish();
+        assertTrue(solo.useFinalDirect(900, 116 * MS, 116 * MS));
+        assertEquals(900, solo.shown());
+    }
+
     private static long predictionErrorSamples() throws Exception {
         java.io.StringWriter writer = new java.io.StringWriter();
         DiagnosticsRecorder.INSTANCE.writeReport(writer, 120);

@@ -54,7 +54,7 @@ final class ScrollMotion {
         }
         private long at, pendingAt;
         private int measured, pendingError;
-        private boolean joining, fresh, verified, stationaryRepair;
+        private boolean joining, fresh, verified, stationaryRepair, allowsLocalRepair;
         private long directAt, repairedAt;
         private int directY;
 
@@ -65,7 +65,7 @@ final class ScrollMotion {
         int drawY() { return shown + (page == null ? 0 : page.drawCoast); }
         long positionAt() { return page == null ? at : Math.max(boundAt, page.sampledAt); }
         boolean useFinalDirect(int y, long directAt, long now) {
-            if (directAt < positionAt() || directAt <= repairedAt
+            if (!allowsLocalRepair || directAt < positionAt() || directAt <= repairedAt
                     || !ScrollFollow.current(directAt, now, DirectPlacement.LIVE_MS)
                     || Math.abs((long)y - shown) < FinalPlacement.GROSS_ERROR_PX) return false;
             if (page != null) {
@@ -223,6 +223,7 @@ final class ScrollMotion {
         row.joining = row.page != page || row.frame != frame - 1;
         row.frame = frame;
         row.recovered = false;
+        row.allowsLocalRepair = false;
         // An old patch first encountered on this page has no common baseline.
         // An already bound paragraph can still ride through a missed sample.
         if (row.joining && !ScrollFollow.current(row.at, now, ScrollFollow.DISPLAY_HOLD_MS)) {
@@ -263,7 +264,35 @@ final class ScrollMotion {
                 continue;
             }
             place(page);
+            updateLocalRepairEligibility(page);
             page.rows.clear();
+        }
+    }
+
+    // On a shared multi-row page, allow single-row useFinalDirect only when another
+    // row provides a fresh verified stationary witness; otherwise keep the row's
+    // original displacement intact so a staggered peer can trigger recoverFling.
+    private void updateLocalRepairEligibility(Page page) {
+        int n = page.rows.size();
+        if (n <= 1) {
+            if (n == 1) page.rows.get(0).allowsLocalRepair = true;
+            return;
+        }
+        for (int i = 0; i < n; i++) {
+            Row row = page.rows.get(i);
+            long since = Math.max(row.at, page.sampledAt);
+            boolean stationaryPeer = false;
+            for (int j = 0; j < n; j++) {
+                if (i == j) continue;
+                Row peer = page.rows.get(j);
+                if (peer.directAt >= since
+                        && ScrollFollow.current(peer.directAt, now, DirectPlacement.LIVE_MS)
+                        && Math.abs((long) peer.directY - peer.target) <= 8) {
+                    stationaryPeer = true;
+                    break;
+                }
+            }
+            row.allowsLocalRepair = stationaryPeer;
         }
     }
 
