@@ -2,38 +2,57 @@ plugins {
     id 'com.android.application'
 }
 
+def runNum = (System.getenv('GITHUB_RUN_NUMBER') ?: System.getenv('QINGYI_BUILD_NUM') ?: '1').toInteger()
+def computedVersionCode = 10000 + runNum
+def keystorePath = System.getenv('QINGYI_KEYSTORE_PATH') ?: ''
+def keystorePass = System.getenv('QINGYI_KEYSTORE_PASS') ?: ''
+def keyAliasName = System.getenv('QINGYI_KEY_ALIAS') ?: ''
+def keyPass = System.getenv('QINGYI_KEY_PASS') ?: keystorePass
+def hasSolidifiedSigning = !keystorePath.isEmpty() && !keystorePass.isEmpty() && !keyAliasName.isEmpty()
+
 android {
-    namespace 'com.suix.reader'
+    namespace 'com.qingyi.translator'
     compileSdk 35
 
-    if (providers.gradleProperty("phoneApk").isPresent()) {
-        packaging { jniLibs { useLegacyPackaging = true } }
-    }
-
     defaultConfig {
-        applicationId 'com.suix.reader'
+        // 永久固定包名，绝不使用变体后缀分裂，保证覆盖安装不丢无障碍权限与设置
+        applicationId 'com.qingyi.translator'
         minSdk 26
         targetSdk 35
-        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
-        versionCode 76
-        versionName '2.64-lite'
-        if (providers.gradleProperty("phoneApk").isPresent()) {
-            ndk { abiFilters 'arm64-v8a' }
+        versionCode computedVersionCode
+        versionName "0.1.${runNum}"
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    signingConfigs {
+        if (hasSolidifiedSigning) {
+            solidified {
+                storeFile file(keystorePath)
+                storePassword keystorePass
+                keyAlias keyAliasName
+                keyPassword keyPass
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
+            }
         }
     }
 
     buildTypes {
         debug {
-            if (providers.gradleProperty('motionPreview').isPresent()) {
-                applicationIdSuffix '.motion'
-                resValue 'string', 'app_name', '轻译（跟滚测试）'
-            } else if (providers.gradleProperty('litePreview').isPresent()) {
-                applicationIdSuffix '.lite'
-                resValue 'string', 'app_name', '轻译（轻量测试）'
-            } else if (providers.gradleProperty('sideBySide').isPresent()) {
-                applicationIdSuffix '.preview'
-                resValue 'string', 'app_name', '轻译（测试）'
+            // 提供固化签名环境变量时统一使用正式证书，源码内严禁硬编码口令
+            if (hasSolidifiedSigning) {
+                signingConfig signingConfigs.solidified
             }
+        }
+        release {
+            if (hasSolidifiedSigning) {
+                signingConfig signingConfigs.solidified
+            }
+            minifyEnabled false
+            shrinkResources false
         }
     }
 
@@ -41,18 +60,17 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests.returnDefaultValues = true
+    }
 }
 
 dependencies {
-    implementation 'io.sentry:sentry-android:8.67.0'
-    implementation 'org.opencv:opencv:4.12.0'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.24'
     implementation 'com.google.mlkit:translate:17.0.3'
-    implementation 'com.google.mlkit:language-id:17.0.6'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
-    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
-    implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
-    implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
-    androidTestImplementation 'androidx.test:runner:1.6.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

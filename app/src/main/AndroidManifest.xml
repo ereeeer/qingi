@@ -1,47 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
-        android:label="@string/app_name"
         android:allowBackup="false"
-        android:usesCleartextTraffic="false"
-        android:icon="@drawable/ic_app"
-        android:theme="@style/AppTheme">
-        <meta-data android:name="io.sentry.dsn" android:value="https://ae94e85e42ceb46d26523a74197f5e5a@o4512569115672576.ingest.de.sentry.io/4512569139724368" />
-        <meta-data android:name="io.sentry.data-collection.user-info" android:value="false" />
-        <meta-data android:name="io.sentry.send-default-pii" android:value="false" />
-        <meta-data android:name="io.sentry.attach-screenshot" android:value="false" />
-        <meta-data android:name="io.sentry.attach-view-hierarchy" android:value="false" />
-        <meta-data android:name="io.sentry.traces.sample-rate" android:value="0" />
-        <meta-data android:name="io.sentry.traces.user-interaction.enable" android:value="false" />
-        <meta-data android:name="io.sentry.session-replay.session-sample-rate" android:value="0" />
-        <meta-data android:name="io.sentry.session-replay.on-error-sample-rate" android:value="0" />
-        <meta-data android:name="io.sentry.logs.enabled" android:value="false" />
-        <activity android:name=".MainActivity" android:exported="true">
+        android:icon="@drawable/ic_launcher"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@style/QingyiTheme"
+        android:usesCleartextTraffic="false">
+
+        <activity
+            android:name=".ui.MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <service android:name=".ScreenShareService" android:exported="false" android:foregroundServiceType="mediaProjection" />
+
+        <!-- 独立进程跟滚试炼场：与翻译服务跨进程隔离，真实复现跨进程 Binder + SurfaceFlinger 合成 -->
+        <activity
+            android:name=".ui.ScrollBenchmarkActivity"
+            android:exported="false"
+            android:label="@string/benchmark_title"
+            android:process=":benchmark" />
+
         <service
-            android:name=".ReadingService"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:name=".service.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <service
+            android:name=".service.QingyiAccessibilityService"
             android:exported="true"
-            android:label="@string/app_name">
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
             </intent-filter>
-            <meta-data android:name="android.accessibilityservice" android:resource="@xml/reading_service" />
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/accessibility_service" />
         </service>
+
         <service
-            android:name=".ReadingTile"
+            android:name=".service.QuickToggleTileService"
             android:exported="true"
             android:icon="@drawable/ic_tile"
-            android:label="@string/app_name"
+            android:label="@string/tile_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

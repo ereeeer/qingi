@@ -40,11 +40,11 @@ public final class SettingsRepository {
     }
 
     public EngineMode getEngineMode() {
-        String raw = prefs.getString(KEY_ENGINE_MODE, EngineMode.SMART_ONLINE.name());
+        String raw = prefs.getString(KEY_ENGINE_MODE, EngineMode.OFFLINE_FIRST.name());
         try {
             return EngineMode.valueOf(raw);
         } catch (IllegalArgumentException e) {
-            return EngineMode.SMART_ONLINE;
+            return EngineMode.OFFLINE_FIRST;
         }
     }
 

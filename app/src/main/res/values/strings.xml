@@ -1,17 +1,8 @@
-<resources xmlns:tools="http://schemas.android.com/tools">
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
     <string name="app_name">轻译</string>
-    <string name="service_summary">在其他应用上原位显示译文</string>
-    <string name="service_description">开启伴随翻译后，轻译读取前台页面中的可见文本和位置，并在原文位置显示译文。Android 14 及以上可在设备上采样排版和识别图片文字。离线模式在下载所选语言模型后在设备上翻译。选择在线模式后，待翻译文字可发送给已配置的微软翻译、MyMemory 或 Apertium。</string>
-    <string name="font_scale_percent">%1$d%%</string>
-    <string name="font_scale_value">%1$d%%  ›</string>
-    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#164D3D</item>
-        <item name="android:windowBackground">#F7F6F0</item>
-        <item name="android:statusBarColor">#F7F6F0</item>
-        <item name="android:navigationBarColor">#F7F6F0</item>
-        <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
-        <item name="android:windowOptOutEdgeToEdgeEnforcement" tools:targetApi="35">true</item>
-    </style>
+    <string name="tile_label">轻译原位翻译</string>
+    <string name="benchmark_title">Qingyi Cross-Process Benchmark</string>
+    <string name="accessibility_summary">原位替换屏幕外文，保留完整原生交互</string>
+    <string name="accessibility_description">轻译通过无障碍服务读取当前阅读页面的外文与滚动位置，并在原位覆盖显示中文译文。轻译会自动避让密码框、输入框、锁屏与安全窗口，所有屏幕像素仅在本地易失内存中用于跟滚与配色采样，绝不落盘或上传截图。</string>
 </resources>
