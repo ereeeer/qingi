@@ -48,12 +48,13 @@ public class MaskOverlapResolverTest {
         assertTrue(b.moved());
         assertFalse(b.unresolved());
         assertFalse(overlap(a, b, 8));
-        assertEquals(100 + 8, b.top() - a.bottom());
+        assertEquals(100, a.bottom());
+        assertEquals(8, b.top() - a.bottom());
     }
 
     @Test
     public void downwardBlockedYieldsUpward() {
-        // 容器底边 200：b 向下会越界（108+60>200），只能向上退让到 32
+        // 容器底边 200：b 向下会越界（168+60>200），只能向上退让到 32
         List<MaskRect> in = List.of(
                 new MaskRect("a", 0, 100, 300, 160, 1),
                 new MaskRect("b", 0, 140, 300, 200, 2));
