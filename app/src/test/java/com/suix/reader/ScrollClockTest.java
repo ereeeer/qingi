@@ -55,4 +55,21 @@ public class ScrollClockTest {
         assertEquals(once, p.coastBetweenSamples(1.264, 0.01f), 0.001f);
         assertEquals(p.yContent(), p.coastBetweenSamples(1.35, 0.01f), 0.001f);
     }
+
+    @Test public void redrawsKeepCorrectedPositionInBothDirections() {
+        for (int step : new int[]{-20, 20}) {
+            ScrollPrediction p = new ScrollPrediction();
+            p.seedAbsolute(1000f);
+            for (int i = 1; i <= 12; i++) p.onScrollSample(i * 0.01, step, 0.01f);
+            float anchor = p.yContent();
+            p.onAnchorArrived(anchor);
+            float corrected = p.yRender();
+            assertTrue(Math.abs(corrected - anchor) > 1f);
+            for (int i = 1; i <= 6; i++)
+                assertEquals(corrected, p.coastBetweenSamples(0.12 + i * 0.008, 0.008f), 0.001f);
+            float fading = p.coastBetweenSamples(0.18, 0.008f);
+            assertTrue(Math.abs(fading - anchor) < Math.abs(corrected - anchor));
+            assertEquals(anchor, p.coastBetweenSamples(0.25, 0.008f), 0.001f);
+        }
+    }
 }

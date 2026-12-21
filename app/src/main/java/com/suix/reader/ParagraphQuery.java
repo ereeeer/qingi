@@ -23,6 +23,35 @@ record ParagraphQuery(String value, boolean byViewId) {
         }
     }
 
+    static final class Retry {
+        private long retryAt;
+        private int backoffStep;
+        private boolean preferWord;
+
+        boolean ready(long now) { return now >= retryAt; }
+
+        ParagraphQuery select(List<Signature> rows, long now) {
+            if (!ready(now)) return null;
+            if (preferWord && rows.size() >= 2) {
+                ParagraphQuery alternate = sharedWord(rows);
+                if (alternate != null) return alternate;
+            }
+            return forFirst(rows);
+        }
+
+        void record(boolean responsive, long now) {
+            if (responsive) {
+                backoffStep = 0;
+                preferWord = false;
+                retryAt = 0;
+                return;
+            }
+            retryAt = now + (1000L << backoffStep);
+            backoffStep = Math.min(3, backoffStep + 1);
+            preferWord = !preferWord;
+        }
+    }
+
     static ParagraphQuery forFirst(List<Signature> rows) {
         if (rows.size() < 2) return null;
         Signature first = rows.get(0);
@@ -31,6 +60,11 @@ record ParagraphQuery(String value, boolean byViewId) {
                 if (first.viewId.equals(rows.get(i).viewId)) return new ParagraphQuery(first.viewId, true);
             }
         }
+        return sharedWord(rows);
+    }
+
+    private static ParagraphQuery sharedWord(List<Signature> rows) {
+        Signature first = rows.get(0);
         String best = null;
         int bestCount = 1;
         for (String word : first.words) {

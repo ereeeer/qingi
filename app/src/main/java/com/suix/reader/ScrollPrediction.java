@@ -35,6 +35,13 @@ final class ScrollPrediction {
     private float yContent;
     private float yRender;
     private float lastResidual;
+    // The latest anchor may already have corrected the raw forward prediction.
+    private float heldOffset, heldLead;
+
+    private void rememberSample() {
+        heldOffset = yRender - yContent;
+        heldLead = lastPredDeltaY;
+    }
     private boolean primed;
     private float lastPredDeltaY;
     private int nearZeroStreak;
@@ -50,6 +57,7 @@ final class ScrollPrediction {
         lastTsSec = 0;
         smoothV = smoothA = yContent = yRender = lastResidual = lastPredDeltaY = 0;
         nearZeroStreak = 0;
+        heldOffset = heldLead = 0f;
         primed = false;
     }
 
@@ -57,6 +65,7 @@ final class ScrollPrediction {
     void seedAbsolute(float absoluteY) {
         yContent = absoluteY;
         yRender = absoluteY;
+        heldOffset = heldLead = 0f;
         primed = true;
         lastResidual = 0;
         lastPredDeltaY = 0;
@@ -124,14 +133,13 @@ final class ScrollPrediction {
         }
         double gap = nowSec - lastTsSec;
         if (gap >= EXPIRE_SEC) {
-            smoothV = smoothA = lastResidual = 0f;
+            smoothV = smoothA = lastResidual = heldOffset = heldLead = 0f;
         }
-        refreshPredLead(frameIntervalSec);
-        if (gap > HOLD_SEC && gap < EXPIRE_SEC) {
-            float weight = (float) Math.pow(0.5, (gap - HOLD_SEC) / HALF_LIFE_SEC);
-            lastPredDeltaY *= weight;
-            yRender = yContent + lastPredDeltaY + RESIDUAL_GAIN * lastResidual * weight;
-        }
+        // Never reconstruct a pre-correction position on a redraw without new evidence.
+        float weight = gap <= HOLD_SEC ? 1f
+                : (float) Math.pow(0.5, (gap - HOLD_SEC) / HALF_LIFE_SEC);
+        lastPredDeltaY = heldLead * weight;
+        yRender = yContent + heldOffset * weight;
         return yRender;
     }
 
@@ -141,6 +149,7 @@ final class ScrollPrediction {
         predDeltaY = clamp(predDeltaY, -PRED_DELTA_CLAMP, PRED_DELTA_CLAMP);
         lastPredDeltaY = predDeltaY;
         yRender = yContent + predDeltaY + RESIDUAL_GAIN * lastResidual;
+        rememberSample();
     }
 
     /** Forward lead only (no velocity update). */
@@ -172,6 +181,7 @@ final class ScrollPrediction {
             smoothV = 0;
             smoothA = 0;
         }
+        rememberSample();
         return residual;
     }
 

@@ -156,7 +156,7 @@ public final class ReadingService extends AccessibilityService
     private final Map<Integer, Long> clipSampleTimes = new HashMap<>();
     private boolean readingParagraphs;
     private int responsiveBatchGroup;
-    private final Map<Integer, Long> batchRetryAt = new HashMap<>();
+    private final Map<Integer, ParagraphQuery.Retry> batchRetries = new HashMap<>();
     private final Map<Integer, ScrollMath.VerticalScroll> verticalScrolls = new HashMap<>();
     private final Map<Integer, NativeOrigin> nativeOrigins = new HashMap<>();
     private boolean readingAnchors, anchorScheduled;
@@ -1359,11 +1359,19 @@ public final class ReadingService extends AccessibilityService
                 int valid = 0;
                 for (AnchorReading row : found.values()) if (row.bounds != null) valid++;
                 AnchorReading leading = found.get(first.key);
-                boolean usable = leading != null && leading.bounds != null
-                        && SystemClock.uptimeMillis() - uptime <= MAX_MOVING_SCAN_AGE_MS;
-                DIAG.paragraphBatch(usable ? valid : 0, elapsed);
-                if (!usable || valid < 2 || elapsed > MOVING_SCAN_INTERVAL_MS * 1000L) {
-                    batchRetryAt.put(group, SystemClock.uptimeMillis() + 1000);
+                long now = SystemClock.uptimeMillis();
+                DiagnosticsRecorder.BatchResult outcome;
+                if (clip == null || clip.isEmpty()) outcome = DiagnosticsRecorder.BatchResult.NO_CLIP;
+                else if (found.isEmpty()) outcome = DiagnosticsRecorder.BatchResult.NO_MATCH;
+                else if (valid == 0) outcome = DiagnosticsRecorder.BatchResult.NO_BOUNDS;
+                else if (leading == null || leading.bounds == null) outcome = DiagnosticsRecorder.BatchResult.NO_LEADER;
+                else if (now - uptime > MAX_MOVING_SCAN_AGE_MS) outcome = DiagnosticsRecorder.BatchResult.STALE;
+                else outcome = DiagnosticsRecorder.BatchResult.ACCEPTED;
+                boolean usable = outcome == DiagnosticsRecorder.BatchResult.ACCEPTED;
+                DIAG.paragraphBatch(valid, elapsed, outcome);
+                boolean responsive = usable && valid >= 2 && elapsed <= MOVING_SCAN_INTERVAL_MS * 1000L;
+                batchRetries.computeIfAbsent(group, ignored -> new ParagraphQuery.Retry()).record(responsive, now);
+                if (!responsive) {
                     if (responsiveBatchGroup == group) responsiveBatchGroup = 0;
                 } else {
                     responsiveBatchGroup = group;
@@ -1373,7 +1381,8 @@ public final class ReadingService extends AccessibilityService
                     // Matched rows need not be contiguous. Give the first missing row its own turn.
                     int advance = 0;
                     for (AnchorRequest row : batch) {
-                        if (!found.containsKey(row.key)) break;
+                        AnchorReading measured = found.get(row.key);
+                        if (measured == null || measured.bounds == null) break;
                         advance++;
                     }
                     anchorCursor = (cursor + advance) % visible.size();
@@ -1385,15 +1394,19 @@ public final class ReadingService extends AccessibilityService
 
     private ParagraphQuery paragraphQuery(List<AnchorRequest> batch) {
         int group = batch.get(0).key.group;
-        if (group == 0 || nativeOrigins.containsKey(group) || lastAnchorRead < batchRetryAt.getOrDefault(group, 0L)) return null;
+        AnchorRequest first = batch.get(0);
+        if (group == 0 || nativeOrigins.containsKey(group) || first.container == null) return null;
+        ParagraphQuery.Retry retry = batchRetries.computeIfAbsent(group, ignored -> new ParagraphQuery.Retry());
+        if (!retry.ready(lastAnchorRead)) return null;
         List<ParagraphQuery.Signature> rows = new ArrayList<>();
         for (AnchorRequest request : batch) {
-            if (request.key.group != group) continue;
+            if (request.key.group != group || request.container == null
+                    || !request.container.node().equals(first.container.node())) continue;
             LiveAnchor anchor = anchors.get(request.key);
             if (anchor.lookup == null) anchor.lookup = ParagraphQuery.Signature.of(request.node.getViewIdResourceName(), request.key.text);
             rows.add(anchor.lookup);
         }
-        return ParagraphQuery.forFirst(rows);
+        return retry.select(rows, lastAnchorRead);
     }
 
     private static Map<RegionKey, AnchorReading> queryParagraphs(ParagraphQuery query, List<AnchorRequest> batch,
@@ -3119,7 +3132,7 @@ public final class ReadingService extends AccessibilityService
         groupSampleTimes.clear();
         groupClips.clear();
         visualMotionAt = 0;
-        batchRetryAt.clear();
+        batchRetries.clear();
         clipSampleTimes.clear();
         responsiveBatchGroup = 0;
         secondProbeAfter = null;

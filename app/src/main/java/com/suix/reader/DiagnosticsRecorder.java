@@ -367,9 +367,15 @@ final class DiagnosticsRecorder {
     void sampledScreenFrame() { screenFrames.increment(); }
     void screenMotionHint() { screenHints.increment(); }
 
-    void paragraphBatch(int validRows, long elapsedUs) {
+    enum BatchResult { NO_CLIP, NO_MATCH, NO_BOUNDS, NO_LEADER, STALE, ACCEPTED }
+    private final LongAdder[] batchResults = counters(BatchResult.values().length);
+    private final LongAdder verifiedBatchNodes = new LongAdder();
+
+    void paragraphBatch(int validRows, long elapsedUs, BatchResult result) {
+        batchResults[result.ordinal()].increment();
+        verifiedBatchNodes.add(validRows);
         paragraphBatchTime.add(elapsedUs);
-        if (validRows > 0) {
+        if (result == BatchResult.ACCEPTED) {
             usableBatches.increment();
             paragraphBatchRows.add(validRows);
         }
@@ -571,6 +577,10 @@ final class DiagnosticsRecorder {
         line(out, "paragraphBatchReads=" + batches + " usable=" + usableBatches.sum()
                 + " matchedNodes=" + paragraphBatchRows.sum() + " avgMs="
                 + (batches == 0 ? "-" : decimal(paragraphBatchTime.total.sum() / batches)));
+        StringBuilder batchSummary = new StringBuilder("batchVerifiedNodes=").append(verifiedBatchNodes.sum());
+        for (BatchResult result : BatchResult.values())
+            batchSummary.append(' ').append(result.name()).append('=').append(batchResults[result.ordinal()].sum());
+        line(out, batchSummary.toString());
         line(out, "nodePlacementChecks=" + checked + " avgTopCorrectionPx="
                 + (checked == 0 ? "-" : decimal(Math.round(1000.0 * placementDistance.sum() / checked)))
                 + " maxTopCorrectionPx=" + (checked == 0 ? "-" : maxPlacementDistance.get()));
