@@ -91,6 +91,13 @@ final class ReadingFrame {
 
     /** Floor a partial lower edge to the layout's actual line boundary.
      * If the layout already fits, never drop its shorter final line. */
+    static boolean needsLineCheck(int sourceBottom, int viewportBottom, int limit,
+                                  int inkBottom, int textBottom) {
+        // A paragraph continuing below the viewport is allowed to scroll through the edge.
+        if (viewportBottom < sourceBottom && viewportBottom <= limit) return false;
+        return inkBottom > limit || textBottom > limit;
+    }
+
     static int paintBottom(int layoutTop, int layoutBottom, int availableBottom,
                            int crossingTop, int crossingBottom) {
         if (availableBottom >= layoutBottom) return layoutBottom;

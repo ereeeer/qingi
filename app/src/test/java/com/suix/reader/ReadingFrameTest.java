@@ -6,6 +6,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ReadingFrameTest {
+    @Test public void recheckOnlyWhenThisDrawCutsTextInsideParagraph() {
+        for (int available : new int[]{250, 175, 250}) {
+            int bottom = ReadingFrame.paintBottom(100, 220, available, 160, 190);
+            assertEquals(available == 175, ReadingFrame.needsLineCheck(250, 300, bottom, 215, 220));
+        }
+        assertFalse(ReadingFrame.needsLineCheck(250, 160, 160, 215, 220));
+    }
+
     @Test public void screenshotLikeVisibleEnglishTailIsNotErasedByShortChineseAboveViewport() {
         // Original ends near y410, but compact Chinese previously ended near y220 above the header clip.
         int fromTop = 48, height = 172, clipTop = 254;

@@ -20,10 +20,11 @@ public class Version236Test {
     }
 
     @Test public void shortDeadlineAndCoolingMustNeverRemoveTheOnlyOnlineRoute() {
-        // Gemini reply 1 item 3: MyMemory 600–800ms (chosen 700). Always cap, even without alternate.
-        assertEquals(450, MemoryCircuit.deadline(true,5_800));
-        assertEquals(700, MemoryCircuit.deadline(false,5_800));
-        assertEquals(700, MemoryCircuit.MYMEMORY_TIMEOUT_MS);
+        // When an alternate route exists, cap failover; when MyMemory is the only online route, preserve lastResort.
+        assertEquals(MemoryCircuit.ALTERNATE_TIMEOUT_MS, MemoryCircuit.deadline(true, 5_800));
+        assertEquals(5_800, MemoryCircuit.deadline(false, 5_800));
+        assertEquals(8_000, MemoryCircuit.deadline(false, OnlineTranslation.myMemoryWaitMillis(2)));
+        assertEquals(5_800, MemoryCircuit.MYMEMORY_TIMEOUT_MS);
         var circuit = new MemoryCircuit();
         assertFalse(circuit.failed(1000,false));
         assertFalse(circuit.failed(1100,true));

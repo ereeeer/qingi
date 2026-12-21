@@ -165,11 +165,14 @@ public class GeminiScrollAdviceTest {
         assertNotSame(memoA, cache.memo("fit|w200|s16", () -> "LAYOUT_C"));
     }
 
-    @Test public void myMemoryTimeoutIsGeminiMidRange() {
-        assertEquals(700, MemoryCircuit.MYMEMORY_TIMEOUT_MS);
-        assertEquals(700, OnlineTranslation.myMemoryWaitMillis(1));
-        assertEquals(450, MemoryCircuit.deadline(true, 5000));
-        assertEquals(700, MemoryCircuit.deadline(false, 5000));
+    @Test public void myMemoryTimeoutPreservesSoleOnlineRoute() {
+        assertEquals(5_800, MemoryCircuit.MYMEMORY_TIMEOUT_MS);
+        assertEquals(5_800, OnlineTranslation.myMemoryWaitMillis(1));
+        assertEquals(8_000, OnlineTranslation.myMemoryWaitMillis(2));
+        assertEquals(25_000, OnlineTranslation.myMemoryWaitMillis(20));
+        assertEquals(2_500, MemoryCircuit.deadline(true, 5_800));
+        assertEquals(1_200, MemoryCircuit.deadline(true, 1_200));
+        assertEquals(5_800, MemoryCircuit.deadline(false, 5_800));
     }
 
     @Test public void leadUsesAbsoluteOriginAndOffsetAffectsDrawDelta() {

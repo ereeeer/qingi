@@ -31,9 +31,9 @@ final class OnlineTranslation {
         return Math.min(25_000, 5_800L + Math.max(0, chunks - 1) * 2_200L);
     }
 
-    /** Gemini: MyMemory 600–800ms (chosen 700), independent of batch size. */
+    /** Match sequential chunk GETs so sole-route MyMemory requests can finish reliably. */
     static long myMemoryWaitMillis(int chunks) {
-        return MemoryCircuit.MYMEMORY_TIMEOUT_MS;
+        return Math.min(25_000L, MemoryCircuit.MYMEMORY_TIMEOUT_MS + Math.max(0, chunks - 1) * 2_200L);
     }
 
     static String memory(String from, String to, List<String> pieces) throws IOException, JSONException {

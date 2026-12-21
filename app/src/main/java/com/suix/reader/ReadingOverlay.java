@@ -1078,11 +1078,16 @@ final class ReadingOverlay extends View {
             }
             if (patch.plan.active && hasPaintableText(canvas, patch, i) && hasCoverableSource(canvas, patch)) {
                 drawMask(canvas, patch);
+            } else if (patch.plan.active && hasCoverableSource(canvas, patch)) {
+                // 稳定优先：文字这一帧排不下时，遮罩仍然盖住原文，绝不露原文闪一下。
+                // plan 保持活跃，下一帧文字能排就恢复；译文最多短暂缺字，不会闪回原文。
+                drawMask(canvas, patch);
+                frameFailed++;
+                DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.BLANK_MASK_AVOIDED, 1);
             } else {
-                // No standalone mask: preserve the original when no line can be read.
+                // 原文不可见或不可盖：没有原文可闪，保持原样。
                 patch.plan.active = false;
                 patch.mask = 0;
-                patch.state.last.nanos = patch.state.previous.nanos = 0;
                 frameFailed++;
                 DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.BLANK_MASK_AVOIDED, 1);
             }
@@ -1090,9 +1095,9 @@ final class ReadingOverlay extends View {
         for (int i = 0; i < onScreen.size(); i++) {
             Patch patch = onScreen.get(i);
             if (patch.coverOnly) continue;
-            patch.plan.hideIncomplete = patch.plan.active && patch.mask != 0
-                    && clippedInsideOriginalIsIncomplete(patch);
-            if (patch.plan.active && patch.mask != 0) drawTranslation(canvas, patch, i);
+            if (patch.plan.active && patch.mask != 0 && hasPaintableText(canvas, patch, i)) {
+                drawTranslation(canvas, patch, i);
+            }
             else if (patch.plan.active) {
                 ApplyFailure.Reason why = patch.state.lastApplyFailure == ApplyFailure.Reason.NONE
                         ? ApplyFailure.Reason.NO_ANCHOR : patch.state.lastApplyFailure;
@@ -1734,6 +1739,8 @@ final class ReadingOverlay extends View {
         int limitTop = Math.max(plan.clipTop, plan.visibleTop);
         plan.paintBottom = readableBottom(plan);
         int limitBottom = plan.paintBottom;
+        // Only this frame's final clip may veto the mask. The plan is reused across draws.
+        if (clippedInsideOriginalIsIncomplete(patch, limitBottom)) return false;
         if (!ReadingFrame.hasVisibleTranslation(plan.inkTop, plan.inkBottom - plan.inkTop, limitTop, limitBottom))
             return false;
         // Common case: a text rect fully inside its clip and with no overlapping known UI
@@ -1800,13 +1807,13 @@ final class ReadingOverlay extends View {
      * the visible whole lines must form a complete sentence or clear clause. Otherwise the
      * translation is not drawn and the mask keeps the original covered.
      */
-    private boolean clippedInsideOriginalIsIncomplete(Patch patch) {
+    private boolean clippedInsideOriginalIsIncomplete(Patch patch, int currentBottom) {
         DrawPlan plan = patch.plan;
         if (plan.layout == null || plan.fit == null || plan.fit.original != null || patch.region.fromImage) return false;
         Rect box = patch.region.bounds;
-        int limit = Math.min(box.bottom, plan.paintBottom);
-        if (plan.visibleBottom < box.bottom && plan.visibleBottom <= limit) return false;
-        if (plan.inkBottom <= limit && plan.translationBottom <= limit) return false;
+        int limit = Math.min(box.bottom, currentBottom);
+        if (!ReadingFrame.needsLineCheck(box.bottom, plan.visibleBottom, limit,
+                plan.inkBottom, plan.translationBottom)) return false;
         StaticLayout lines = plan.layout;
         String text = lines.getText().toString();
         int visibleEnd = 0;
@@ -1912,13 +1919,11 @@ final class ReadingOverlay extends View {
             fitted.original.draw(canvas);
             canvas.translate(0, fitted.original.getHeight() + fitted.gap);
         }
-        if (!plan.hideIncomplete) {
-            presentedLayout.getPaint().setColor(region.foreground);
-            canvas.save();
-            canvas.translate(offset, 0);
-            presentedLayout.draw(canvas);
-            canvas.restore();
-        }
+        presentedLayout.getPaint().setColor(region.foreground);
+        canvas.save();
+        canvas.translate(offset, 0);
+        presentedLayout.draw(canvas);
+        canvas.restore();
         if (fitted.brief != null) {
             canvas.translate(0, presentedLayout.getHeight() + fitted.gap);
             fitted.brief.getPaint().setColor(region.foreground);
@@ -2040,7 +2045,6 @@ final class ReadingOverlay extends View {
         int left, right, top, offset, bottom, visibleTop, visibleBottom, translationTop, translationBottom;
         int inkTop, inkBottom, pitch, clipTop, run;
         boolean active, tail, rhythmic, bottomAnchored, nativeCard;
-        boolean hideIncomplete;
     }
     private static final class Patch {
         final DrawPlan plan = new DrawPlan();

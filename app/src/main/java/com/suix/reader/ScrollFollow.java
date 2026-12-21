@@ -3,7 +3,7 @@ package com.suix.reader;
 /** Lead uses Gemini ScrollPrediction closed loop; coast may compensate render between samples. */
 final class ScrollFollow {
     static final long MAX_AGE_MS = 95;
-    /** Keep the last aligned translation up while a scroll sample is late, instead of flashing the original. */
+    // This also gates membership in a moving page. Do not extend it for layout waits.
     static final long DISPLAY_HOLD_MS = 220;
     static final int LOST_PX = 120;
     /** One container event. Larger than a fast fling frame, smaller than a stale absolute teleport. */

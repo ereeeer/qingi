@@ -66,6 +66,9 @@ final class ScrollPrediction {
         yContent = absoluteY;
         yRender = absoluteY;
         heldOffset = heldLead = 0f;
+        lastTsSec = 0;
+        smoothV = smoothA = 0f;
+        nearZeroStreak = 0;
         primed = true;
         lastResidual = 0;
         lastPredDeltaY = 0;

@@ -12,7 +12,7 @@ final class ScrollMotion {
     private static final long MS = 1_000_000L;
     static final int MAX_REMAINDER = 8, MAX_VISUAL_RESIDUAL_PX = 24;
     private final HashMap<Object, Page> pages = new HashMap<>();
-    private long frame, now, framePeriod;
+    private long frame, now, framePeriod, predictionPeriod;
     private int viewportTop;
     void resetViewport(int top) {
         clear();
@@ -208,6 +208,8 @@ final class ScrollMotion {
         if (now > 0 && nanos - now >= ScrollMath.SETTLE_MS * MS) {
             for (Page page : pages.values()) page.resetTiming();
         }
+        // A missed draw limits interpolation, but does not lengthen the next prediction.
+        predictionPeriod = period;
         framePeriod = now == 0 ? period : Math.max(period, nanos - now);
         now = nanos;
     }
@@ -448,7 +450,7 @@ final class ScrollMotion {
      * observedSample=true with step 0 is a real observation of almost no movement.
      */
     private void updatePredictionCoast(Page page, int step, boolean verifiedAnchor, boolean observedSample) {
-        float frameSec = framePeriod / 1_000_000_000f;
+        float frameSec = predictionPeriod / 1_000_000_000f;
         double nowSec = now / 1_000_000_000d;
         boolean measuredStep = step != 0;
         long measuredOrigin = page.axis.originY();
