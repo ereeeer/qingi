@@ -198,16 +198,12 @@ final class ReadingOverlay extends View {
 
     void noteEarlyDirect(TextRegion region, DirectPlacement.Source source, long now) {
         if (!moving) return;
-        BlockState state = stateFor(region);
-        if (state.direct != null && state.direct.at() >= source.at()) return;
-        state.direct = source;
-        state.earlyAt = source.at();
-        DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ANCHOR_EARLY_OFFERED, 1);
-        Sample painted = state.last;
-        if (source.needsEarlyFrame(painted.x, painted.y, painted.bottom, painted.nanos, now)) {
-            DIAG.renderIssue(DiagnosticsRecorder.RenderIssue.ANCHOR_EARLY_REDRAW, 1);
-            postInvalidateOnAnimation();
-        }
+        // rigidCorrection() rejects any single-paragraph correction while the page
+        // moves (rigid sheet), so the early-paint offer here can never land. It only
+        // burned ANCHOR_EARLY_OFFERED/REDRAW and requested redraws that changed nothing
+        // (device log: 10618 offered / 0 painted). Keep the newer direct source for the
+        // post-stop correction and drop the dead early-paint machinery.
+        noteDirect(region, source);
     }
 
     void dropDirect(TextRegion region) { stateFor(region).direct = null; }

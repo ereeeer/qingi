@@ -367,7 +367,7 @@ final class DiagnosticsRecorder {
     void sampledScreenFrame() { screenFrames.increment(); }
     void screenMotionHint() { screenHints.increment(); }
 
-    enum BatchResult { NO_CLIP, NO_MATCH, NO_BOUNDS, NO_LEADER, STALE, ACCEPTED }
+    enum BatchResult { NO_CLIP, NO_MATCH, NO_BOUNDS, NO_LEADER, STALE, ACCEPTED, RECOVERED }
     private final LongAdder[] batchResults = counters(BatchResult.values().length);
     private final LongAdder verifiedBatchNodes = new LongAdder();
 
@@ -375,7 +375,7 @@ final class DiagnosticsRecorder {
         batchResults[result.ordinal()].increment();
         verifiedBatchNodes.add(validRows);
         paragraphBatchTime.add(elapsedUs);
-        if (result == BatchResult.ACCEPTED) {
+        if (result == BatchResult.ACCEPTED || result == BatchResult.RECOVERED) {
             usableBatches.increment();
             paragraphBatchRows.add(validRows);
         }

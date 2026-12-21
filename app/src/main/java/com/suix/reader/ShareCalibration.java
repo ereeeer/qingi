@@ -77,7 +77,7 @@ final class ShareCalibration {
         if (bestBottom - bestTop >= MIN_ROI_HEIGHT_PX) {
             return new Box(frame.left, bestTop, frame.right, bestBottom);
         }
-        return validFallback(frame, fallback) ? fallback.intersect(frame) : null;
+        return validUnoccludedFallback(frame, coveredOverlays, fallback);
     }
 
     private static boolean validFallback(Box frame, Box fallback) {
@@ -85,6 +85,44 @@ final class ShareCalibration {
         Box clipped = fallback.intersect(frame);
         return clipped != null && clipped.height() >= MIN_ROI_HEIGHT_PX
                 && clipped.width() >= frame.width() / 3;
+    }
+
+    /**
+     * When no full-width unoccluded band exists, only accept a fallback ROI if at least
+     * 75% of its area is uncovered by our own overlay masks. Never pick an already-covered
+     * paragraph as the reference ROI, because its pixels would be excluded or mismatched.
+     */
+    private static Box validUnoccludedFallback(Box frame, List<Box> coveredOverlays, Box fallback) {
+        if (!validFallback(frame, fallback)) return null;
+        Box clipped = fallback.intersect(frame);
+        long area = (long) clipped.width() * clipped.height();
+        if (area <= 0) return null;
+        // A mask can overlap its neighbor. Count the union, not the sum of their areas.
+        List<Box> masks = new ArrayList<>();
+        java.util.TreeSet<Integer> edges = new java.util.TreeSet<>();
+        for (Box overlay : coveredOverlays) {
+            if (overlay == null) continue;
+            Box overlap = clipped.intersect(overlay);
+            if (overlap == null) continue;
+            if ((long) overlap.width() * overlap.height() * 4 > area) return null;
+            masks.add(overlap);
+            edges.add(overlap.top);
+            edges.add(overlap.bottom);
+        }
+        masks.sort(Comparator.comparingInt(Box::left));
+        long coveredArea = 0;
+        int top = clipped.top;
+        for (int bottom : edges) {
+            int right = clipped.left;
+            for (Box mask : masks) {
+                if (mask.top > top || mask.bottom <= top || mask.right <= right) continue;
+                coveredArea += (long) (mask.right - Math.max(right, mask.left)) * (bottom - top);
+                if (coveredArea * 4 > area) return null;
+                right = mask.right;
+            }
+            top = bottom;
+        }
+        return clipped;
     }
 
     /**

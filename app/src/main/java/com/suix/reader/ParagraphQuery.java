@@ -23,6 +23,18 @@ record ParagraphQuery(String value, boolean byViewId) {
         }
     }
 
+    // Distinct, bound rows from one container only. Never infer movement from a lone row.
+    static boolean corroborated(List<ScrollMath.Shift> origins, ScrollMath.Shift previous) {
+        if (origins.size() < 2) return false;
+        ScrollMath.Shift first = origins.get(0);
+        int direction = Float.compare(first.y(), previous.y());
+        for (ScrollMath.Shift next : origins) {
+            if (Float.compare(next.y(), previous.y()) != direction
+                    || !ScrollMath.sameObservedShift(first, next)) return false;
+        }
+        return true;
+    }
+
     static final class Retry {
         private long retryAt;
         private int backoffStep;
@@ -63,6 +75,13 @@ record ParagraphQuery(String value, boolean byViewId) {
         return sharedWord(rows);
     }
 
+    private static boolean common(String word) {
+        return switch (word) {
+            case "the", "and", "for", "with", "that", "this", "from", "are", "was" -> true;
+            default -> false;
+        };
+    }
+
     private static ParagraphQuery sharedWord(List<Signature> rows) {
         Signature first = rows.get(0);
         String best = null;
@@ -70,7 +89,9 @@ record ParagraphQuery(String value, boolean byViewId) {
         for (String word : first.words) {
             int count = 1;
             for (int i = 1; i < rows.size(); i++) if (rows.get(i).words.contains(word)) count++;
-            if (count > bestCount) {
+            if (count < 2) continue;
+            if (best == null || (common(best) && !common(word))
+                    || (common(best) == common(word) && count > bestCount)) {
                 best = word;
                 bestCount = count;
             }

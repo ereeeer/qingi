@@ -30,13 +30,34 @@ public class ShareCalibrationTest {
         assertEquals(3168, roi.bottom());
     }
 
-    @Test public void fallsBackOnlyWhenNoUnoccludedBandReachesMinimumHeight() {
+    @Test public void rejectsCoveredFallbackUnderHeavyOcclusionAndAllowsUnoccludedFallback() {
         var frame = new ShareCalibration.Box(0, 0, 1000, 1000);
         var fullCover = new ShareCalibration.Box(20, 40, 980, 960);
-        var fallback = new ShareCalibration.Box(50, 100, 950, 400);
-        var roi = ShareCalibration.selectUnoccludedRoi(frame, Collections.singletonList(fullCover), fallback);
-        assertEquals(fallback, roi);
+        var coveredFallback = new ShareCalibration.Box(50, 100, 950, 400);
+        // Codex review: under heavy occlusion, never fall back to an already-covered paragraph.
+        assertNull(ShareCalibration.selectUnoccludedRoi(frame, Collections.singletonList(fullCover), coveredFallback));
         assertNull(ShareCalibration.selectUnoccludedRoi(frame, Collections.singletonList(fullCover), null));
+
+        // If only the right column is covered, an unoccluded left-column fallback is still accepted.
+        var rightColumnCover = new ShareCalibration.Box(500, 40, 980, 960);
+        var leftColumnFallback = new ShareCalibration.Box(20, 100, 460, 420);
+        assertEquals(leftColumnFallback,
+                ShareCalibration.selectUnoccludedRoi(frame, Collections.singletonList(rightColumnCover), leftColumnFallback));
+    }
+
+    @Test public void rejectsLowTextureUncoveredRemainderEvenWhenPixelsAreIdentical() {
+        // Build a screen where only the covered middle has texture and the uncovered border is flat/blank.
+        byte[] flatWithTexturedMiddle = new byte[W * H];
+        java.util.Arrays.fill(flatWithTexturedMiddle, (byte) 240);
+        byte[] textured = ContinuousMotionTest.image(41);
+        paintOverlay(flatWithTexturedMiddle, textured, 4, 42, 60, 136);
+
+        int[] excluded = new int[]{3, 41, 61, 137};
+        // Even against an identical frame, excluding the only textured area leaves < 40 textured samples -> reject.
+        assertFalse(ContinuousMotion.sameSource(flatWithTexturedMiddle, flatWithTexturedMiddle.clone(), excluded));
+        assertFalse(ContinuousMotion.sameSource(flatWithTexturedMiddle, flatWithTexturedMiddle.clone(), 4, 6, 60, 38, excluded));
+        assertFalse(ContinuousMotion.shiftedSource(flatWithTexturedMiddle,
+                ContinuousMotionTest.move(flatWithTexturedMiddle, -6), 4, 140, 60, 170, excluded));
     }
 
     @Test public void excludedOverlayMaskRestoresVerificationWithoutWeakeningIdentity() {
@@ -84,5 +105,15 @@ public class ShareCalibrationTest {
         assertEquals(4, grid.length);
         assertTrue(grid[0] >= 0 && grid[0] < grid[2] && grid[2] <= W);
         assertTrue(grid[1] >= 0 && grid[1] < grid[3] && grid[3] <= H);
+    }
+
+    @Test public void overlappingMasksCountOnlyOnceAtQuarterCoverageBoundary() {
+        var frame = new ShareCalibration.Box(0, 0, 1000, 600);
+        var fallback = new ShareCalibration.Box(0, 0, 800, 600);
+        var a = new ShareCalibration.Box(640, 0, 1000, 600);
+        var b = new ShareCalibration.Box(560, 0, 1000, 300);
+        var c = new ShareCalibration.Box(560, 0, 1000, 301);
+        assertEquals(fallback, ShareCalibration.selectUnoccludedRoi(frame, Arrays.asList(a, a, b), fallback));
+        assertNull(ShareCalibration.selectUnoccludedRoi(frame, Arrays.asList(c, a), fallback));
     }
 }

@@ -1364,12 +1364,16 @@ public final class ReadingService extends AccessibilityService
                 if (clip == null || clip.isEmpty()) outcome = DiagnosticsRecorder.BatchResult.NO_CLIP;
                 else if (found.isEmpty()) outcome = DiagnosticsRecorder.BatchResult.NO_MATCH;
                 else if (valid == 0) outcome = DiagnosticsRecorder.BatchResult.NO_BOUNDS;
-                else if (leading == null || leading.bounds == null) outcome = DiagnosticsRecorder.BatchResult.NO_LEADER;
                 else if (now - uptime > MAX_MOVING_SCAN_AGE_MS) outcome = DiagnosticsRecorder.BatchResult.STALE;
-                else outcome = DiagnosticsRecorder.BatchResult.ACCEPTED;
-                boolean usable = outcome == DiagnosticsRecorder.BatchResult.ACCEPTED;
+                else if (leading != null && leading.bounds != null) outcome = DiagnosticsRecorder.BatchResult.ACCEPTED;
+                else if (valid >= 2 && recoverBatch(group, found, clip, started))
+                    outcome = DiagnosticsRecorder.BatchResult.RECOVERED;
+                else outcome = DiagnosticsRecorder.BatchResult.NO_LEADER;
+                boolean recovered = outcome == DiagnosticsRecorder.BatchResult.RECOVERED;
+                boolean usable = recovered || outcome == DiagnosticsRecorder.BatchResult.ACCEPTED;
                 DIAG.paragraphBatch(valid, elapsed, outcome);
-                boolean responsive = usable && valid >= 2 && elapsed <= MOVING_SCAN_INTERVAL_MS * 1000L;
+                // A recovered batch must not displace individual refreshes of its missing leader.
+                boolean responsive = !recovered && usable && valid >= 2 && elapsed <= MOVING_SCAN_INTERVAL_MS * 1000L;
                 batchRetries.computeIfAbsent(group, ignored -> new ParagraphQuery.Retry()).record(responsive, now);
                 if (!responsive) {
                     if (responsiveBatchGroup == group) responsiveBatchGroup = 0;
@@ -1390,6 +1394,33 @@ public final class ReadingService extends AccessibilityService
                 applyMeasuredAnchors(found, clips, started, uptime, true);
             });
         });
+    }
+
+    private boolean recoverBatch(int group, Map<RegionKey, AnchorReading> found, Rect clip, long started) {
+        if (started < groupSampleTimes.getOrDefault(group, 0L)
+                || started < clipSampleTimes.getOrDefault(group, 0L)) return false;
+        ScrollMath.VerticalScroll axis = verticalScrolls.get(group);
+        if (axis != null && started < axis.appliedAt) return false;
+        Map<RegionKey, ScrollMath.Shift> origins = new LinkedHashMap<>();
+        for (TextRegion region : visible) {
+            if (region.group != group) continue;
+            RegionKey key = RegionKey.of(region);
+            AnchorReading row = found.get(key);
+            LiveAnchor anchor = anchors.get(key);
+            if (row == null || row.bounds == null || anchor == null || anchor.pending
+                    || anchor.independent || anchor.paragraph == null || anchor.guard.hidden()
+                    || row.node == null || !row.node.equals(anchor.node)
+                    || row.readAt <= anchor.readAt || row.startedAt < anchor.placement.timestamp()
+                    || (anchor.direct != null && row.startedAt < anchor.direct.at())
+                    || !Rect.intersects(row.bounds, clip)
+                    || CoverGeometry.bothEdgesClipped(row.bounds.top, row.bounds.bottom, clip.top, clip.bottom)) continue;
+            Rect bounds = paragraphBounds(region, row.bounds, clip);
+            if (region.bounds.width() == bounds.width() && region.bounds.height() == bounds.height())
+                origins.put(key, anchor.observedOrigin(bounds));
+        }
+        if (!ParagraphQuery.corroborated(new ArrayList<>(origins.values()), origin(group))) return false;
+        found.keySet().retainAll(origins.keySet());
+        return true;
     }
 
     private ParagraphQuery paragraphQuery(List<AnchorRequest> batch) {

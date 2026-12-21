@@ -84,8 +84,27 @@ final class ScrollPrediction {
             nearZeroStreak = 0;
             return yRender;
         }
-        float dt = clamp((float) (nowSec - lastTsSec), MIN_DT_SEC, MAX_DT_SEC);
+        float rawDt = (float) (nowSec - lastTsSec);
+        boolean firstClock = lastTsSec == 0;
         lastTsSec = nowSec;
+        // seedAbsolute leaves the clock unset. A phone's first sample is at
+        // uptime, not at 0, so rawDt would otherwise look like a late jump
+        // and wipe the opening lead. A near-zero sample on a long gap is a
+        // pause, not a correction: the stop streak still owns that path.
+        // 75 ms is still one sample gap. Only a gap of EXPIRE_SEC or more, with
+        // real movement, is a late correction and must not invent a fling speed.
+        if (!firstClock && rawDt >= EXPIRE_SEC && Math.abs(deltaYPx) >= STOP_DELTA_PX) {
+            yContent += deltaYPx;
+            smoothV = smoothA = lastResidual = lastPredDeltaY = 0f;
+            nearZeroStreak = 0;
+            yRender = yContent;
+            rememberSample();
+            return yRender;
+        }
+        // First sample has no history. Cap it at 1/30 s so a 3 px step stays
+        // under SNAP_SPEED and a 12 px step still publishes a visible lead.
+        float interval = firstClock ? Math.min(rawDt, 1f / 30f) : rawDt;
+        float dt = clamp(interval, MIN_DT_SEC, MAX_DT_SEC);
 
         float instV = deltaYPx / dt;
         boolean nearZero = Math.abs(deltaYPx) < STOP_DELTA_PX;
@@ -120,7 +139,7 @@ final class ScrollPrediction {
         return yRender;
     }
 
-    // A late node is not a reverse. Hold the published offset, then drop it.
+    // A late node is not a reverse. Hold the published offset; do not snap it back.
     private static final double EXPIRE_SEC = 0.120;
 
     float coastBetweenSamples(double nowSec, float frameIntervalSec) {
@@ -130,8 +149,11 @@ final class ScrollPrediction {
         }
         double gap = nowSec - lastTsSec;
         if (gap >= EXPIRE_SEC) {
-            smoothV = smoothA = lastResidual = heldOffset = heldLead = lastPredDeltaY = 0f;
-            yRender = yContent;
+            // Drop the dead velocity only. Moving yRender back to yContent here
+            // is a one-frame jump with no new sample (119 ms held, 120 ms snapped).
+            smoothV = smoothA = lastResidual = 0f;
+            lastPredDeltaY = heldLead;
+            yRender = yContent + heldOffset;
             return yRender;
         }
         // Hold the corrected offset. Rebuilding the lead undoes the anchor, and
