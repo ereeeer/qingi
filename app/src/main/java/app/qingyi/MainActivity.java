@@ -31,12 +31,6 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setDecorFitsSystemWindows(false);
         boolean dark = getResources().getConfiguration().isNightModeActive();
-        WindowInsetsController bars = getWindow().getInsetsController();
-        if (bars != null) bars.setSystemBarsAppearance(
-                dark ? 0 : WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
-                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
         page = dark ? 0xff111d1b : 0xfff4f7f4;
         ink = dark ? 0xffe7f5ef : 0xff112f2b;
         muted = dark ? 0xffb2c7c2 : 0xff516a64;
@@ -100,6 +94,18 @@ public final class MainActivity extends Activity {
         add(column,label("阅读时仍在原应用操作。返回轻译可停止，锁屏会结束本次翻译。",14,muted),16);
         add(column,label(getString(R.string.disclosure),13,muted),14);
         setContentView(scroll);
+    }
+
+    @Override public void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        // PhoneWindow may have no DecorView before setContentView on a cold start.
+        boolean dark = getResources().getConfiguration().isNightModeActive();
+        WindowInsetsController bars = getWindow().getDecorView().getWindowInsetsController();
+        if (bars != null) bars.setSystemBarsAppearance(
+                dark ? 0 : WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                        WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
     }
 
     @Override protected void onResume() {
